@@ -137,7 +137,7 @@ vault:
       not_started: [NotStarted]
       closed: [Completed, Done, Closed]
     sections:
-      notes: '^#{2,6}\s+(?:\d+\.\s*)?Notes\b'  # Heading of the record lines.
+      notes: '^#{2,6}\s+(?:\d+\.\s*)?(?:Notes|Log)\b'  # Headings of the sections with record lines; every match is read.
     # record_line: a regular expression with the named group `evidence`. The default reads
     # `- DECIDED (user): <結論>。根拠: <根拠>` below a `### YYYY-MM-DD` heading (kinds DECIDED, DONE,
     # CHECKED, PROPOSED) and the earlier `- YYYY-MM-DD <種類>（<主体>）：<結論>。根拠：<根拠>` form.

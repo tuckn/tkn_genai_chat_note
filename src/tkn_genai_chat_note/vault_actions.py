@@ -96,18 +96,21 @@ def _local_date(value: Any, utc_offset_minutes: int) -> date | None:
 
 
 def notes_lines(body: str, heading: re.Pattern[str]) -> list[str]:
-    """Lines of the Notes section: from its heading to the next heading of the same or higher level."""
-    lines = body.splitlines()
+    """Lines of every section that holds record lines (Notes, and Log since the Vault's 2026-11-13 rule).
+
+    Each section runs from a heading that matches `heading` to the next heading of the same or higher
+    level; that next heading may start another such section. The sections' lines are returned in order.
+    """
     result: list[str] = []
     level: int | None = None
-    for line in lines:
+    for line in body.splitlines():
         match = HEADING.match(line)
+        if level is not None and match and len(match.group(1)) <= level:
+            level = None
         if level is None:
             if match and heading.search(line):
                 level = len(match.group(1))
             continue
-        if match and len(match.group(1)) <= level:
-            break
         result.append(line)
     return result
 

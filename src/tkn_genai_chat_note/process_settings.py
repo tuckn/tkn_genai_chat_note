@@ -141,7 +141,9 @@ class ActionSections(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    notes: str = r"^#{2,6}\s+(?:\d+\.\s*)?Notes\b"
+    # Headings of the sections that hold record lines; every matching section is read. The Vault moved
+    # record lines from Notes to a new Log section on 2026-11-13; earlier Actions keep them in Notes.
+    notes: str = r"^#{2,6}\s+(?:\d+\.\s*)?(?:Notes|Log)\b"
 
     @field_validator("notes")
     @classmethod

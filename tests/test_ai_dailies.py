@@ -135,7 +135,7 @@ def test_build_writes_the_diary_and_its_counts(tmp_path: Path) -> None:
     assert ("- 資料探し：読む・探す・一覧 4回。読み込みの失敗 1件（ファイルがない 1件）、同じ検索の繰り返し 1件、"
             "3回以上読んだファイル 0件、広すぎる走査 0件") in body
     assert "- 本人の拒否 1件。本人の訂正らしい発言 1件" in body
-    assert "会話 1件のうち、作業の前にActionを読んだ 1件、ActionのNotesにこの会話を根拠にした行がある 1件" in body
+    assert "会話 1件のうち、作業の前にActionを読んだ 1件、ActionのLog・Notesにこの会話を根拠にした行がある 1件" in body
     assert f"（Claude Code {S1}）" in body.split("## うまくいかなかったこと", 1)[1]
     sections = [line for line in body.splitlines() if line.startswith("## ")]
     assert sections == ["## 今日やったこと", "## うまくいったこと", "## うまくいかなかったこと",

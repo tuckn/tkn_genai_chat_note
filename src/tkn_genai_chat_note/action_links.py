@@ -597,7 +597,7 @@ def render_markdown(report: dict[str, Any], targets: list[ActionNote]) -> str:
         "",
         "- A：会話中にAIがActionのファイルを開いた・変えた（サブエージェントを含む。読＝読む・探す、変＝編集、"
         "実行＝コマンドの引数に現れた）。"
-        "B：ActionのNotesの根拠にこの会話のセッションIDがある。"
+        "B：ActionのLog・Notesの記録の行の根拠に、この会話のセッションIDがある。"
         "C：本人の発言にActionのファイル名・WikiLink・title・aliasesがある。"
         "D：作業フォルダの最後のフォルダ名が、対象のActionの `repositories`（なければtitle）に1件だけ一致する。",
         "- A(実行)だけの手がかりは弱い。そのActionにほかの手がかりがあるときだけ対応にし、なければ「弱い」と示す。"

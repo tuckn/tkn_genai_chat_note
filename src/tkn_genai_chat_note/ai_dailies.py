@@ -191,7 +191,7 @@ def _trouble_lines(items: list[DiaryItem], summary: dict[str, Any]) -> list[str]
     if rules["startedWithWork"]:
         lines.append(f"- Actionの規則：この日に始まり作業（commit・ファイルの作成など）をした会話 "
                      f"{rules['startedWithWork']}件のうち、作業の前にActionを読んだ {rules['readActionBeforeWork']}件、"
-                     f"ActionのNotesにこの会話を根拠にした行がある {rules['recordedInNotes']}件")
+                     f"ActionのLog・Notesにこの会話を根拠にした行がある {rules['recordedInNotes']}件")
     else:
         lines.append("- Actionの規則：この日に始まり作業（commit・ファイルの作成など）をした会話はない")
     ranked = sorted((item for item in items if score(item.day)), key=lambda item: -score(item.day))

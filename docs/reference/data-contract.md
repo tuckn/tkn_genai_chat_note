@@ -126,7 +126,7 @@ when it is disabled). It calls no generative AI.
   rejections, `correctionCandidates` evidence IDs, repeated searches, files read three times or more,
   broad scans) and `start` counts on the date the conversation started (the first five lookups and
   their kind, lookups before the first edit or linked Action, and `actionRules`: whether a conversation
-  that did work read an Action first, edited one, and is cited by a linked Action's Notes). A run
+  that did work read an Action first, edited one, and is cited by a linked Action's Log or Notes). A run
   report goes to `<state_root>/ai-dailies/<runId>/report.json`; `--dry-run` writes the planned notes
   (below `notes/` at their Vault-relative paths) and counts there only.
 
