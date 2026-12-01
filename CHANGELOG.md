@@ -9,6 +9,7 @@ Git で独立したバージョン更新を確認できない 0.19.x、0.26.x、
 
 ## Unreleased
 
+- Update `docs/design/role-redesign_ja.md` to prioritize stage 2b (AI-generated daily entries) and stage 3 (weekly dreams) ahead of stage 1, clarify boundaries against `CHANGELOG.md`/Actions/agent memories, keep scheduled generation in the CLI while delegating application to skills, fold sub-invocations (such as `codex exec`) into their parent work, and document the phased rollout starting from the current workflow baseline.
 - Read an Action's record lines from every section whose heading matches `vault.actions.sections.notes`, not only the first one. The default now matches `Notes` and `Log` (`^#{2,6}\s+(?:\d+\.\s*)?(?:Notes|Log)\b`): on 2026-11-13 the Vault moved record lines from Notes to a new Log section, and earlier Actions keep them in Notes. Clue B of `actions link` and the Action rule counts of `ai-dailies build` keep working for both. A configuration that sets its own `notes` pattern keeps it; add `Log` to it to read the new section.
 - Update tkn-genai-bridge from 0.10.0 (9cf534e) to 27ac8e4 (0.11.0). Claude Code calls no longer add an empty folder under `~/.claude/projects` for every call, and when a forced termination leaves a temporary folder behind, the first generation of the next run removes it. Folders left by the earlier Bridge version are not removed.
 
