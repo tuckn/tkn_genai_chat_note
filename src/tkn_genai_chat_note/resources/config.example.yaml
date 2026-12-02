@@ -1,4 +1,4 @@
-schema_version: "12.2.0"
+schema_version: "12.3.0"
 # One shared cache base; codex/source_id partitions are automatic.
 cache_root: ~/.cache/genai_chat_note
 
@@ -119,6 +119,7 @@ processes:
     lookback_days: 14
   ai_dailies:
     genai_profile: null  # Inherit generation.genai_profile.
+    agent_profiles: {}  # Optional per-agent overrides when vault.ai_dailies uses {agent} (e.g. codex: codex-default).
     language: ja
     use_ai: true
     cache: true
@@ -159,8 +160,8 @@ vault:
   # ai_dreams:  # Optional, read only.
   #   dir: ai-dreams/{isoyear}
   #   filename: "{isoyear}-W{isoweek:02d} AI.md"
-  ai_dailies:  # The AI's diary, written by `ai-dailies build` (one note per local date).
+  ai_dailies:  # The AI's diary, written by `ai-dailies build` (use {agent} in dir or filename for one note per agent).
     dir: ai-dailies/{date:%Y}
-    filename: "{date:%Y%m%d} AI.md"
+    filename: "{date:%Y%m%d} AI.md"  # Or "{date:%Y%m%d} {agent}.md" for per-agent diaries.
     type: aiDaily
     schema_version: "1.0.0"

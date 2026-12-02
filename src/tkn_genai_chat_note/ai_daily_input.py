@@ -249,7 +249,7 @@ def _ordered_evidence(candidates: list[list[Evidence]], examples: dict[Evidence,
 
 def prepare_input(day: date, items: list[DiaryItem], context: DigestContext, reference: DiaryContext,
                   summary: dict[str, Any], limit: int, *, scope: str, prompt_chars: int,
-                  day_items: list[DiaryItem]) -> DailyInput:
+                  day_items: list[DiaryItem], agent: str | None = None) -> DailyInput:
     groups: list[dict[str, Any]] = []
     candidates: list[list[Evidence]] = []
     hotspots: list[list[_Hotspot]] = []
@@ -281,6 +281,8 @@ def prepare_input(day: date, items: list[DiaryItem], context: DigestContext, ref
     visible = set(parents)
     payload: dict[str, Any] = {"date": day.isoformat(), "scope": scope, "metrics": summary,
                                "workGroups": [groups[i] for i in sorted(visible)], "referenceOnly": {}}
+    if agent:
+        payload["agent"] = agent
     ref = reference.bounded((limit - len(compact(payload))) // 3)
     payload["referenceOnly"] = ref
     size = len(compact(payload))

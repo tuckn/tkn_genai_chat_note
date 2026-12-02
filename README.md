@@ -71,7 +71,7 @@ tkn-genai-chat-note config init
 設定ファイルは `~/.tkn/genai_chat_note/config.yaml` です。優先順位は、既定値 → ユーザー設定 → 作業ディレクトリの `.tkn/config.yaml` → `--config` → CLIオプションです。`config init` は編集済みのファイルを守り、`--force` を付けたときだけバックアップして置き換えます。
 
 ```yaml
-schema_version: "12.2.0"
+schema_version: "12.3.0"
 sources:
   my-pc:
     enabled: true
@@ -212,13 +212,13 @@ tkn-genai-chat-note ai-dailies build
 tkn-genai-chat-note ai-dailies build --date 2026-11-06 --days 7
 ```
 
-`chat_sources` の会話から、生成AIの作業をAIの側から記録する日記（AIの日記）を、現地の日付ごとに1つ、`vault.ai_dailies` に作ります。既定は前日の1日分です。`--date` は最後の日、`--days` はそこから遡る日数です。主な読み手はAI（次の作業をするAIと、週の振り返り）で、本人のDailyとは分けます。
+`chat_sources` の会話から、生成AIの作業をAIの側から記録する日記（AIの日記）を、現地の日付ごと（`vault.ai_dailies` の `dir` や `filename` に `{agent}` を含めた場合は日付×生成AIエージェントごと。例：`{date:%Y%m%d} {agent}.md`）に `vault.ai_dailies` へ作ります。既定は前日の1日分です。`--date` は最後の日、`--days` はそこから遡る日数、`--agent` はエージェント別モードで対象を絞る指定です。主な読み手はAI（次の作業をするAIと、週の振り返り）で、本人のDailyとは分けます。
 
 既定では、設定した生成AIに当日の会話を渡し、作業中のつまずき、訂正・拒否、本人の判断基準、持ち越しを抽出します。レビューなどのサブ呼び出しは、作業フォルダ・対応Action・時間帯から親作業にまとめます。日記は固定5節・本文2,000文字以内です。各項目には当日会話の根拠を付け、本人の引用は元の発言と照合します。
 
-`--days` は古い日から進み、前日分の持ち越しと未解決のつまずきを翌日の参考にします。`vault.ai_dreams` を設定すると、当日までの最新週の「残すべき学びの候補」の小見出しも使います。対応Actionを含め、参考情報は合計3,000文字までです。
+`--days` は古い日から進み、前日分の持ち越しと未解決のつまずきを翌日の参考にします（エージェント別モードではエージェントごとに独立して連鎖します）。`vault.ai_dreams` を設定すると、対象日より前に締まった最新週の「残すべき学びの候補」の小見出しも使います。対応Actionを含め、参考情報は合計3,000文字までです。
 
-接続先は `processes.ai_dailies.genai_profile`、省略時は `generation.genai_profile` です。`--profile`・`--model`・`--reasoning-effort` でその実行だけ変更できます。`--dry-run` も同じモデルを呼び出します。`--no-cache` は日記の生成キャッシュを無効にします。
+接続先はエージェント別設定 `processes.ai_dailies.agent_profiles.<agent>`、未設定時は `processes.ai_dailies.genai_profile`、省略時は `generation.genai_profile` です。`--profile`・`--model`・`--reasoning-effort` でその実行だけ変更できます（`--profile` は `agent_profiles` より優先します）。`--dry-run` も同じモデルを呼び出します。`--no-cache` は日記の生成キャッシュを無効にします。
 
 `--no-ai` または `processes.ai_dailies.use_ai: false` を指定すると、段階2aの一覧と数え上げを作ります。
 

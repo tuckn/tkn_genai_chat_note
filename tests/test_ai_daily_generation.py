@@ -1011,3 +1011,172 @@ def test_single_day_undated_assistant_message_supplies_evidence(tmp_path, monkey
     res = build_ai_dailies(config, end=DAY, dry_run=True, now=NOW)
     assert res["complete"] is True
     assert res["days"][0]["note"] == "would-create"
+
+
+def test_per_agent_dailies_split_files_profiles_and_carryover_chains(tmp_path, monkeypatch):
+    from tkn_genai_chat_note.runtime import PipelineError
+
+    path, vault = setup(tmp_path)
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    doc["schema_version"] = "12.3.0"
+    doc["vault"]["ai_dailies"] = {
+        "dir": "ai-dailies/{date:%Y}",
+        "filename": "{date:%Y%m%d} {agent}.md",
+    }
+    doc["processes"]["ai_dailies"] = {
+        "genai_profile": "claude-default",
+        "agent_profiles": {"claude-code": "claude-default", "codex": "codex-default"},
+    }
+    doc["chat_sources"]["codex-win"] = {"app": "codex", "source_id": "pc-win", "root": str(tmp_path / "codex-win")}
+    doc["chat_sources"]["codex-wsl"] = {"app": "codex", "source_id": "pc-wsl", "root": str(tmp_path / "codex-wsl")}
+    path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+
+    # Day 1 (2026-11-03): Claude Code + Codex (Windows).
+    c1 = str(UUID(int=201))
+    x1 = str(UUID(int=202))
+    x2 = str(UUID(int=203))
+    write_transcript(tmp_path, c1, [record("user", "Claude側の1日目作業", c1, "C:/demo", "2026-11-03T01:00:00Z")])
+    (tmp_path / "codex-win/sessions/2026/11/03").mkdir(parents=True)
+    (tmp_path / "codex-win/sessions/2026/11/03" / f"rollout-2026-11-03T01-00-00-{x1}.jsonl").write_text(
+        json.dumps({"type": "session_meta", "timestamp": "2026-11-03T01:00:00Z",
+                    "payload": {"id": x1, "cwd": "C:/demo", "originator": "codex_cli_rs"}}) + "\n"
+        + json.dumps({"type": "response_item", "timestamp": "2026-11-03T01:00:01Z",
+                      "payload": {"type": "message", "role": "user",
+                                  "content": [{"type": "input_text", "text": "Codex側の1日目作業"}]}}) + "\n",
+        encoding="utf-8",
+    )
+    # Day 2 (2026-11-04): Claude Code (S1 from setup) + Codex (WSL) merged into Codex.
+    (tmp_path / "codex-wsl/sessions/2026/11/04").mkdir(parents=True)
+    (tmp_path / "codex-wsl/sessions/2026/11/04" / f"rollout-2026-11-04T02-00-00-{x2}.jsonl").write_text(
+        json.dumps({"type": "session_meta", "timestamp": "2026-11-04T02:00:00Z",
+                    "payload": {"id": x2, "cwd": "C:/demo", "originator": "codex_cli_rs"}}) + "\n"
+        + json.dumps({"type": "response_item", "timestamp": "2026-11-04T02:00:01Z",
+                      "payload": {"type": "message", "role": "user",
+                                  "content": [{"type": "input_text", "text": "Codex側の2日目作業"}]}}) + "\n",
+        encoding="utf-8",
+    )
+
+    def answer(payload):
+        val = response(payload)
+        eid = val["sections"][SECTIONS[0]][0]["evidenceIds"][0]
+        agent = payload["agent"]
+        if payload["date"] == "2026-11-03":
+            val["sections"][SECTIONS[4]] = [entry(eid, f"{agent}側の未解決タスクが残っている")]
+        return val
+
+    calls = offline(monkeypatch, answer)
+    config = load_app_config(explicit_path=path, cwd=tmp_path)
+    res = build_ai_dailies(config, end=DAY, days=2, dry_run=False, now=NOW)
+    assert res["complete"] is True
+    assert len(res["days"]) == 4
+    assert all(d["note"] == "created" for d in res["days"])
+
+    # Separate files and agent frontmatter.
+    for day_str, label in (("20261103", "Codex"), ("20261103", "Claude Code"),
+                           ("20261104", "Codex"), ("20261104", "Claude Code")):
+        note_path = vault / "ai-dailies/2026" / f"{day_str} {label}.md"
+        assert note_path.is_file()
+        head = yaml.safe_load(note_path.read_text(encoding="utf-8").split("\n---\n", 1)[0][4:])
+        assert head["title"] == f"{day_str} {label}"
+        assert head["agent"] == label
+
+    # Per-agent profile routing.
+    by_agent_day = {(p["agent"], p["date"]): (prof.provider, p) for prof, _, p in calls}
+    assert by_agent_day[("Codex", "2026-11-03")][0] == "codex"
+    assert by_agent_day[("Codex", "2026-11-04")][0] == "codex"
+    assert by_agent_day[("Claude Code", "2026-11-03")][0] == "claude-code"
+    assert by_agent_day[("Claude Code", "2026-11-04")][0] == "claude-code"
+
+    # Independent carryover chains per agent.
+    assert by_agent_day[("Codex", "2026-11-04")][1]["referenceOnly"]["previousCarryovers"] == [
+        {"id": "C1", "text": "Codex側の未解決タスクが残っている"}
+    ]
+    assert by_agent_day[("Claude Code", "2026-11-04")][1]["referenceOnly"]["previousCarryovers"] == [
+        {"id": "C1", "text": "Claude Code側の未解決タスクが残っている"}
+    ]
+
+    # Per-agent metrics files.
+    metrics_dir = tmp_path / "work/data/ai-dailies/metrics/2026"
+    assert (metrics_dir / "2026-11-04-codex.json").is_file()
+    assert (metrics_dir / "2026-11-04-claude-code.json").is_file()
+    assert read(metrics_dir / "2026-11-04-codex.json")["agent"] == "Codex"
+
+    # --agent filters to a single agent, and --profile overrides agent_profiles.
+    calls.clear()
+    override_cfg = load_app_config(
+        explicit_path=path, cwd=tmp_path, overrides={"profile": "claude-default"}, ai_dailies=True
+    )
+    filtered = build_ai_dailies(override_cfg, end=DAY, dry_run=True, now=NOW, no_cache=True, agents=["codex"])
+    assert len(filtered["days"]) == 1 and filtered["days"][0]["app"] == "codex"
+    assert calls[0][0].provider == "claude-code"
+
+    # --no-ai works per agent too.
+    mech = build_ai_dailies(config, end=DAY, dry_run=True, now=NOW, no_ai=True, agents=["claude-code"])
+    assert len(mech["days"]) == 1 and mech["days"][0]["agent"] == "Claude Code"
+
+    # --agent without {agent} template fails loudly, and unsupported agents are rejected.
+    with pytest.raises(PipelineError, match="unsupported --agent"):
+        build_ai_dailies(config, end=DAY, dry_run=True, now=NOW, agents=["antigravity"])
+    plain_path, _ = setup(tmp_path / "plain")
+    plain_cfg = load_app_config(explicit_path=plain_path, cwd=tmp_path / "plain")
+    with pytest.raises(PipelineError, match="\\{agent\\}"):
+        build_ai_dailies(plain_cfg, end=DAY, dry_run=True, now=NOW, agents=["codex"])
+
+    # Missing Claude Code source does not block Codex rebuilds, and marks Claude Code deferred (not stale).
+    doc["chat_sources"]["claude"]["root"] = str(tmp_path / "missing-claude")
+    path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    partial_cfg = load_app_config(explicit_path=path, cwd=tmp_path)
+    codex_rerun = build_ai_dailies(partial_cfg, end=DAY, dry_run=False, now=NOW, agents=["codex"])
+    assert codex_rerun["incompleteInputs"] == ""
+    assert codex_rerun["days"][0]["note"] == "unchanged"
+
+    both_partial = build_ai_dailies(partial_cfg, end=DAY, dry_run=True, now=NOW)
+    by_partial = {d["app"]: d for d in both_partial["days"]}
+    assert by_partial["claude-code"]["note"] == "deferred"
+    assert by_partial["codex"]["note"] == "unchanged"
+    assert both_partial["complete"] is False
+
+    # Disabling a source (not unreadable) reports existing note as stale.
+    doc["chat_sources"]["claude"]["enabled"] = False
+    path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    disabled_cfg = load_app_config(explicit_path=path, cwd=tmp_path)
+    stale_run = build_ai_dailies(disabled_cfg, end=DAY, dry_run=True, now=NOW)
+    by_app = {d["app"]: d for d in stale_run["days"]}
+    assert by_app["claude-code"]["note"] == "stale"
+    assert by_app["codex"]["note"] == "unchanged"
+
+    # Changing another agent's profile in agent_profiles does not invalidate Codex's cache.
+    doc["processes"]["ai_dailies"]["agent_profiles"]["claude-code"] = "copilot-default"
+    path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    cache_cfg = load_app_config(explicit_path=path, cwd=tmp_path)
+    cached_codex = build_ai_dailies(cache_cfg, end=DAY, dry_run=True, now=NOW, agents=["codex"])
+    assert cached_codex["cacheHits"] == 1 and cached_codex["modelCalls"] == 0
+
+    # A codex_exec subcall in the same folder/window as a Claude Code parent folds into Claude Code's diary.
+    sub_id = str(UUID(int=209))
+    doc["chat_sources"]["claude"]["root"] = str(tmp_path / "claude")
+    doc["chat_sources"]["claude"]["enabled"] = True
+    doc["processes"]["ai_dailies"]["agent_profiles"]["claude-code"] = "claude-default"
+    path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    (tmp_path / "codex-win/sessions/2026/11/04").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "codex-win/sessions/2026/11/04" / f"rollout-2026-11-04T00-05-00-{sub_id}.jsonl").write_text(
+        json.dumps({"type": "session_meta", "timestamp": "2026-11-04T00:05:00Z",
+                    "payload": {"id": sub_id, "cwd": "C:/path/to/tkn_sample", "originator": "codex_exec"}}) + "\n"
+        + json.dumps({"type": "response_item", "timestamp": "2026-11-04T00:05:01Z",
+                      "payload": {"type": "message", "role": "user",
+                                  "content": [{"type": "input_text", "text": "レビューを実行"}]}}) + "\n",
+        encoding="utf-8",
+    )
+    fold_cfg = load_app_config(explicit_path=path, cwd=tmp_path)
+    fold_run = build_ai_dailies(fold_cfg, end=DAY, dry_run=False, now=NOW, no_cache=True)
+    by_fold = {d["app"]: d for d in fold_run["days"]}
+    assert by_fold["claude-code"]["conversations"] == 2
+    assert by_fold["codex"]["conversations"] == 1
+
+    # Missing Codex source must defer rebuilding Claude Code's diary so folded codex_exec subcalls are not lost.
+    doc["chat_sources"]["codex-win"]["root"] = str(tmp_path / "missing-codex")
+    path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    missing_codex_cfg = load_app_config(explicit_path=path, cwd=tmp_path)
+    claude_guard = build_ai_dailies(missing_codex_cfg, end=DAY, dry_run=False, now=NOW, agents=["claude-code"])
+    assert claude_guard["days"][0]["note"] == "deferred"
+    assert claude_guard["complete"] is False

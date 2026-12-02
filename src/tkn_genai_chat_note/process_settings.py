@@ -26,6 +26,12 @@ DEFAULT_RECORD_LINE = (
     r"(?P<conclusion>.*?)(?:[。.]?\s*根拠[：:]\s*(?P<evidence>.*))?$"
 )
 CHAT_APPS = ("codex", "claude-code")
+AGENT_DISPLAY_NAMES = {
+    "codex": "Codex",
+    "claude-code": "Claude Code",
+    "antigravity": "Antigravity",
+    "github-copilot": "GitHub Copilot",
+}
 # The application's own folder below the home folder, used when `root` is omitted.
 DEFAULT_APP_FOLDERS = {"codex": ".codex", "claude-code": ".claude"}
 
@@ -104,12 +110,24 @@ class AiDailiesProcessSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     genai_profile: str | None = Field(default=None, min_length=1)
+    agent_profiles: dict[str, str] = Field(default_factory=dict)
     language: Literal["ja"] = "ja"
     use_ai: bool = True
     cache: bool = True
     max_input_chars: int = Field(default=60000, ge=1)
     max_context_chars: int = Field(default=3000, ge=0, le=3000)
     max_output_chars: int = Field(default=2000, ge=1, le=2000)
+
+    @field_validator("agent_profiles")
+    @classmethod
+    def valid_agent_profiles(cls, value: dict[str, str]) -> dict[str, str]:
+        for agent, profile in value.items():
+            if agent not in AGENT_DISPLAY_NAMES:
+                known = ", ".join(AGENT_DISPLAY_NAMES)
+                raise ValueError(f"unknown agent in processes.ai_dailies.agent_profiles: {agent!r} (expected {known})")
+            if not profile.strip() or profile != profile.strip():
+                raise ValueError(f"empty or padded profile name for agent {agent!r}")
+        return value
 
 
 class ProcessSettings(BaseModel):
@@ -200,15 +218,22 @@ class ActionSettings(BaseModel):
 
 
 SAMPLE_DATE = date(2026, 1, 2)
+SAMPLE_AGENT = "Claude Code"
 
 
-def _date_template(value: str, *, folder: bool) -> str:
-    """A folder or file name with `{date:<strftime>}` fields only, e.g. `dailies/{date:%Y}`."""
+def _date_template(value: str, *, folder: bool, allow_agent: bool = False) -> str:
+    """A folder or file name with `{date:<strftime>}` (and optionally `{agent}`) fields."""
     text = value.replace("\\", "/").strip("/") if folder else value
-    for _literal, field_name, _spec, conversion in Formatter().parse(text):
-        if field_name is not None and (field_name != "date" or conversion):
-            raise ValueError(f"only {{date:<format>}} fields are allowed: {value}")
-    rendered = text.format(date=SAMPLE_DATE)
+    allowed = {"date", "agent"} if allow_agent else {"date"}
+    for _literal, field_name, spec, conversion in Formatter().parse(text):
+        if field_name is None:
+            continue
+        if field_name not in allowed or conversion:
+            label = "{date:<format>} and {agent}" if allow_agent else "{date:<format>}"
+            raise ValueError(f"only {label} fields are allowed: {value}")
+        if field_name == "agent" and spec:
+            raise ValueError(f"{{agent}} must not have a format specification: {value}")
+    rendered = text.format(date=SAMPLE_DATE, agent=SAMPLE_AGENT) if allow_agent else text.format(date=SAMPLE_DATE)
     parts = rendered.split("/")
     if not rendered or ".." in parts or re.match(r"^[A-Za-z]:", rendered) or any(not part for part in parts):
         raise ValueError(f"must be a path relative to vault.root: {value}")
@@ -217,6 +242,16 @@ def _date_template(value: str, *, folder: bool) -> str:
     if any(char in rendered for char in '<>:"|?*'):
         raise ValueError(f"contains a character Windows does not allow in names: {value}")
     return text
+
+
+def _has_field(value: str, name: str) -> bool:
+    return any(field_name == name for _, field_name, _, _ in Formatter().parse(value))
+
+
+def _validate_agent_label(agent: str) -> str:
+    if not agent or "/" in agent or "\\" in agent or ".." in agent or any(c in agent for c in '<>:"|?*'):
+        raise ValueError(f"invalid agent label for note path: {agent!r}")
+    return agent
 
 
 class DatedNoteLocation(BaseModel):
@@ -260,13 +295,56 @@ class DailySettings(DatedNoteLocation):
     filename: str = "{date:%Y%m%d}.md"
 
 
-class AiDailySettings(DatedNoteLocation):
-    """The AI's diary (design 5.4): one note per local date, written by `ai-dailies build`."""
+class AiDailySettings(BaseModel):
+    """The AI's diary (design 5.4): one note per local date (or per date and agent when `{agent}` is used)."""
+
+    model_config = ConfigDict(extra="forbid")
 
     dir: str = "ai-dailies/{date:%Y}"
     filename: str = "{date:%Y%m%d} AI.md"
     type: str = Field(default="aiDaily", min_length=1)
     schema_version: str = Field(default="1.0.0", pattern=r"^\d+\.\d+\.\d+$")
+
+    @field_validator("dir")
+    @classmethod
+    def relative_folder(cls, value: str) -> str:
+        return _date_template(value, folder=True, allow_agent=True)
+
+    @field_validator("filename")
+    @classmethod
+    def markdown_name(cls, value: str) -> str:
+        return _date_template(value, folder=False, allow_agent=True)
+
+    @property
+    def per_agent(self) -> bool:
+        return _has_field(self.dir, "agent") or _has_field(self.filename, "agent")
+
+    @model_validator(mode="after")
+    def unique_note_paths(self) -> Self:
+        first = date(2027, 1, 1)
+        agents = ("Codex", "Claude Code") if self.per_agent else (None,)
+        paths = [
+            self.relative_path(date.fromordinal(first.toordinal() + offset), agent=agent).casefold()
+            for offset in range(731)
+            for agent in agents
+        ]
+        if len(set(paths)) != len(paths):
+            raise ValueError("dir and filename must name a different note for every date "
+                             "(and agent when {agent} is used; e.g. {date:%Y%m%d} {agent}.md)")
+        if self.per_agent:
+            basenames = {p.rsplit("/", 1)[-1] for p in paths}
+            if len(basenames) != len(paths):
+                raise ValueError("vault.ai_dailies.filename must include {agent} when per-agent diaries are enabled "
+                                 "so WikiLink note names stay distinct (e.g. {date:%Y%m%d} {agent}.md)")
+        return self
+
+    def relative_path(self, day: date, *, agent: str | None = None) -> str:
+        if self.per_agent:
+            if agent is None:
+                raise ValueError("agent is required when vault.ai_dailies uses {agent}")
+            label = _validate_agent_label(agent)
+            return f"{self.dir.format(date=day, agent=label)}/{self.filename.format(date=day, agent=label)}"
+        return f"{self.dir.format(date=day)}/{self.filename.format(date=day)}"
 
 
 class AiDreamsLocation(BaseModel):

@@ -173,6 +173,9 @@ def build_parser() -> argparse.ArgumentParser:
     ai_build.add_argument("--date", type=date.fromisoformat,
                           help="Last local date to write (default: yesterday; today only with --dry-run)")
     ai_build.add_argument("--days", type=int, default=1, help="Number of dates ending at --date (default: 1)")
+    ai_build.add_argument("--agent", action="append",
+                          help="Build diaries only for the given agent(s), e.g. codex, claude-code "
+                               "(requires {agent} in vault.ai_dailies)")
     usage_report =commands.add_parser("build-report", help="Build an offline token usage and reference-cost report")
     usage_report.add_argument("--dry-run", action="store_true", help="Aggregate without writing or opening")
     usage_report.add_argument("--no-open", action="store_true", help="Write the report without opening a browser")
@@ -331,7 +334,8 @@ def _run(args: argparse.Namespace, pending: list[dict[str, Any]], targets: dict[
     from .pipeline import pipeline_status, run_pipeline, run_scheduled
 
     config = load_app_config(explicit_path=args.config, overrides=_overrides(args),
-                             ai_dailies=args.command == "ai-dailies")
+                             ai_dailies=args.command == "ai-dailies",
+                             ai_dailies_agents=getattr(args, "agent", None) if args.command == "ai-dailies" else None)
     targets["sources"] = {
         name: {"sourceRoot": str(config.for_source(name).codex_home),
                **{kind + "Root": str(path) for kind, path in config.source_storage_paths(name).items()}}
@@ -392,11 +396,12 @@ def _run(args: argparse.Namespace, pending: list[dict[str, Any]], targets: dict[
 
         LOGGER.info("Writing the AI's diary%s", " preview" if args.dry_run else "")
         result = build_ai_dailies(config, dry_run=args.dry_run, end=args.date, days=args.days,
-                                  no_ai=args.no_ai, no_cache=args.no_cache)
+                                  no_ai=args.no_ai, no_cache=args.no_cache, agents=args.agent)
         save(result)
         counts = ", ".join(f"{name} {count}" for name, count in sorted(result["notes"].items()))
         for day in result["days"]:
-            LOGGER.info("%s: %s (%s conversations)%s", day["date"], day["note"], day["conversations"],
+            label = f"{day['date']} [{day['agent']}]" if day.get("agent") else day["date"]
+            LOGGER.info("%s: %s (%s conversations)%s", label, day["note"], day["conversations"],
                         f"; {day['reason']}" if day.get("reason") else "")
         if not result["complete"]:
             LOGGER.warning("ai-dailies build: %s; see the per-day status in the report. Exit code: 2", counts)

@@ -1,6 +1,6 @@
 # Data contract: chat evidence and calendar reviews
 
-CLI 0.54.0 · config 12.2.0 · storage 5 · catalog/provenance 1.0.0 · Review Note 1.0.0
+CLI 0.54.0 · config 12.3.0 · storage 5 · catalog/provenance 1.0.0 · Review Note 1.0.0
 
 Terminal results follow the [CLI output contract](cli-output.md): copyable
 `key=value` by default, explicit `--json`, independent `--full-output` detail.
@@ -86,9 +86,11 @@ when it is disabled). It calls no generative AI.
   `weakLinks` and links only together with another clue for the same Action. `followup` rows list
   the finished Actions whose repository matched under `finishedActions`.
   `<state_root>/actions-link/last-run.json` names the latest report.
-- The AI's diary (`ai-dailies build`, stage 2b by default, stage 2a with `--no-ai`): one Markdown note per local date at
-  `<vault.root>/<vault.ai_dailies.dir>/<vault.ai_dailies.filename>` (both take `{date:<strftime>}` fields
-  only, stay below `vault.root` and must name a different note for every date), only for a finished
+- The AI's diary (`ai-dailies build`, stage 2b by default, stage 2a with `--no-ai`): one Markdown note per local date
+  (or per local date and agent when `{agent}` is present in `vault.ai_dailies.dir` or `vault.ai_dailies.filename`,
+  such as `{date:%Y%m%d} {agent}.md`) at
+  `<vault.root>/<vault.ai_dailies.dir>/<vault.ai_dailies.filename>` (both take `{date:<strftime>}` and
+  optional `{agent}` fields only, stay below `vault.root` and must name a different note for every date and agent), only for a finished
   day with at least one main conversation in which, on that date, the person asked for something or
   the AI wrote or ran something (subagents included). A conversation with only slash commands (with
   or without arguments) or lines the application wrote on that date is left out of that date's note
@@ -104,7 +106,7 @@ when it is disabled). It calls no generative AI.
   `processes.data_root`.
   Frontmatter: `type` (`vault.ai_dailies.type`, default `aiDaily`), `schemaVersion`
   (`vault.ai_dailies.schema_version`, default 1.0.0), `title` (the file name without `.md`),
-  `description`, `actions` (WikiLinks of the linked Actions), `generator` (processor and model in stage 2b, processor alone in stage 2a),
+  `description`, optional `agent` (display name such as `Codex` or `Claude Code` when `{agent}` is used), `actions` (WikiLinks of the linked Actions), `generator` (processor and model in stage 2b, processor alone in stage 2a),
   `reviewStatus: unreviewed`, `created`, `updated`, `noteId`. Body: a link to the person's Daily
   (`vault.dailies`) when that note exists, then the fixed sections 今日やったこと, うまくいったこと,
   うまくいかなかったこと, 本人から学んだこと and 持ち越し; stage 2a fills the first and the third.
@@ -181,7 +183,7 @@ independently; sources are not merged into one calendar note. Review settings be
 `sources.<id>.reviews`. Review outputs are `<data_root>/reviews`; review state is
 `<state_root>/reviews`. Review-specific output roots are not configurable.
 
-Every configuration file states `schema_version: "12.2.0"` (an older minor of schema 12 and a
+Every configuration file states `schema_version: "12.3.0"` (an older minor of schema 12 and a
 newer patch are accepted). Another major or a newer minor stops with an error; older files are not
 converted. Schema 11 replaces
 `archives` with `chat_sources` and adds `digests`; 11.1 adds `vault.logs` and `vault.ai_logs`; 12

@@ -14,7 +14,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -36,7 +36,7 @@ from .action_links import (
 )
 from .ai_daily_context import diary_context, dream_headings
 from .ai_daily_generation import COUNTS, DailyGeneration, DailyProfile, Extraction
-from .ai_daily_input import DailyContractError, prepare_input, work_groups
+from .ai_daily_input import DailyContractError, _interactive, prepare_input, work_groups
 from .ai_daily_metrics import activity_dates, day_metrics, score, start_date, start_metrics, totals, work_dates
 from .ai_daily_render import diary_page, item_line
 from .ai_daily_text import SECTIONS, redact, redact_value
@@ -46,7 +46,8 @@ from .digests import PASTED_BLOCK, DigestContext, digest_cache_root
 from .generation_usage import usage_totals
 from .locks import exclusive_lock
 from .path_text import PathText
-from .runtime import PipelineError, atomic_write_bytes, atomic_write_json
+from .process_settings import AGENT_DISPLAY_NAMES, CHAT_APPS
+from .runtime import InferenceConfig, PipelineError, atomic_write_bytes, atomic_write_json
 from .vault_actions import ActionNote
 
 PROCESSOR = "tkn-genai-chat-note"
@@ -58,7 +59,7 @@ MAX_ITEMS = 30
 MAX_ACTIONS = 3
 TOP_CONVERSATIONS = 3
 TITLE_CHARS = 60
-APP_NAMES = {"codex": "Codex", "claude-code": "Claude Code"}
+APP_NAMES = dict(AGENT_DISPLAY_NAMES)
 FAILURE_LABELS = {"not-found": "ファイルがない", "permission": "権限", "encoding": "文字コード",
                   "timeout": "時間切れ", "too-large": "大きすぎる", "other": "その他"}
 PLAIN = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
@@ -208,11 +209,12 @@ class NoteIdentity:
 
 
 def render_note(config: AppConfig, day: date, items: list[DiaryItem], summary: dict[str, Any],
-                daily_stem: str | None, identity: NoteIdentity, extraction: Extraction | None = None) -> str:
+                daily_stem: str | None, identity: NoteIdentity, extraction: Extraction | None = None,
+                *, agent: str | None = None) -> str:
     settings = config.vault.ai_dailies
     actions = list(dict.fromkeys(name for item in items for name in item.actions()))
-    apps = "・".join(APP_NAMES[app] for app in APP_NAMES if any(item.app == app for item in items))
-    title = _stem(settings.filename.format(date=day))
+    apps = agent or "・".join(APP_NAMES[app] for app in APP_NAMES if any(item.app == app for item in items))
+    title = _stem(settings.relative_path(day, agent=agent))
     description = (f"{day.isoformat()}の{apps}の会話 {len(items)}件の一覧と、つまずきの数え上げ。"
                    "生成AIを使わずに作ったため、うまくいったこと・本人から学んだこと・持ち越しはまだ書いていない")
     generator = PROCESSOR
@@ -225,6 +227,8 @@ def render_note(config: AppConfig, day: date, items: list[DiaryItem], summary: d
     note_type = settings.type if PLAIN.fullmatch(settings.type) else _yaml(settings.type)
     lines = ["---", f"type: {note_type}", f"schemaVersion: {_yaml(settings.schema_version)}",
              f"title: {_yaml(title)}", f"description: {_yaml(description)}"]
+    if agent:
+        lines.append(f"agent: {_yaml(agent)}")
     lines += ["actions:", *(f"  - {_yaml(f'[[{name}]]')}" for name in actions)] if actions else ["actions: []"]
     lines += [f"generator: {_yaml(generator)}", "reviewStatus: unreviewed",
               f"created: {_yaml(identity.created)}", f"updated: {_yaml(identity.updated)}",
@@ -355,14 +359,32 @@ class NoteState:
         atomic_write_json(self.path, {"schemaVersion": STATE_SCHEMA_VERSION, "notes": self.notes})
 
 
-def _target(config: AppConfig, day: date) -> tuple[Path, str]:
+def _target(config: AppConfig, day: date, *, agent: str | None = None) -> tuple[Path, str]:
     vault_root = config.vault.root
     assert vault_root is not None
-    relative = config.vault.ai_dailies.relative_path(day)
+    relative = config.vault.ai_dailies.relative_path(day, agent=agent)
     path = vault_root.joinpath(*relative.split("/"))
     if not path.resolve().is_relative_to(vault_root.resolve()):
         raise PipelineError(f"vault.ai_dailies leaves vault.root: {path}")
     return path, relative
+
+
+def _ordered_apps(apps: list[str]) -> list[str]:
+    order = {app: index for index, app in enumerate(APP_NAMES)}
+    return sorted(dict.fromkeys(apps), key=lambda app: (order.get(app, len(order)), app))
+
+
+def _resolve_requested_agents(config: AppConfig, agents: list[str] | None) -> list[str] | None:
+    if not agents:
+        return None
+    if not config.vault.ai_dailies.per_agent:
+        raise PipelineError("--agent requires {agent} in vault.ai_dailies.dir or vault.ai_dailies.filename")
+    normalized = [value.strip().lower() for value in agents]
+    unknown = [value for value in normalized if value not in CHAT_APPS]
+    if unknown:
+        known = ", ".join(CHAT_APPS)
+        raise PipelineError(f"unknown or unsupported --agent value(s): {', '.join(unknown)} (expected {known})")
+    return _ordered_apps(normalized)
 
 
 def _daily_stem(config: AppConfig, day: date) -> str | None:
@@ -383,11 +405,13 @@ def _dates(end: date | None, days: int, now: datetime, dry_run: bool) -> list[da
 
 
 def build_ai_dailies(config: AppConfig, *, dry_run: bool, end: date | None = None, days: int = 1,
-                  now: datetime | None = None, no_ai: bool = False, no_cache: bool = False) -> dict[str, Any]:
+                  now: datetime | None = None, no_ai: bool = False, no_cache: bool = False,
+                  agents: list[str] | None = None) -> dict[str, Any]:
     if config.vault.root is None:
         raise PipelineError("vault.root is not configured; ai-dailies build writes to vault.ai_dailies")
     if not 1 <= days <= 366:
         raise PipelineError("--days must be between 1 and 366")
+    requested_agents = _resolve_requested_agents(config, agents)
     zone = timezone(timedelta(minutes=config.utc_offset_minutes))
     current = (now or datetime.now(zone)).astimezone(zone)
     dates = _dates(end, days, current, dry_run)
@@ -406,21 +430,45 @@ def build_ai_dailies(config: AppConfig, *, dry_run: bool, end: date | None = Non
         for left, right in ((str(other), str(data)), (str(other.resolve()), str(data.resolve()))):
             if paths.is_within(left, right) or paths.is_within(right, left):
                 raise PipelineError(f"{name} must not overlap processes.data_root: {other}, {data}")
-    targets = [config.vault.ai_dailies.relative_path(day).casefold() for day in dates]
-    if len(set(targets)) != len(targets):
-        raise PipelineError("vault.ai_dailies names the same note for two of the dates; use the full date")
+    if config.vault.ai_dailies.per_agent:
+        selected_apps = requested_agents or list(CHAT_APPS)
+        target_pairs = [_target(config, day, agent=APP_NAMES[app]) for day in dates for app in selected_apps]
+        other_apps = [app for app in CHAT_APPS if app not in selected_apps]
+        vault_root = config.vault.root
+        assert vault_root is not None
+        other_resolved = {
+            str(
+                vault_root.joinpath(
+                    *config.vault.ai_dailies.relative_path(day, agent=APP_NAMES[app]).split("/")
+                ).resolve()
+            ).casefold()
+            for day in dates
+            for app in other_apps
+        }
+    else:
+        target_pairs = [_target(config, day) for day in dates]
+        other_resolved = set()
+    relative_targets = [relative.casefold() for _, relative in target_pairs]
+    resolved_targets = [str(target_path.resolve()).casefold() for target_path, _ in target_pairs]
+    if (len(set(relative_targets)) != len(relative_targets)
+            or len(set(resolved_targets)) != len(resolved_targets)
+            or set(resolved_targets).intersection(other_resolved)):
+        raise PipelineError("vault.ai_dailies names the same note path for two dates or agents")
     state_root = config.processes.state_root / "ai-dailies"
     with ExitStack() as resources:
         lock = exclusive_lock(state_root / ".lock", f"another ai-dailies build is running: {state_root}",
                               create_parent=True)
         resources.enter_context(lock)
-        return _build(config, dates, current, paths, dry_run=dry_run, use_ai=use_ai, cache=cache, resources=resources)
+        return _build(config, dates, current, paths, dry_run=dry_run, use_ai=use_ai, cache=cache,
+                      resources=resources, requested_agents=requested_agents)
 
 
 def _build(config: AppConfig, dates: list[date], now: datetime, paths: PathText, *, dry_run: bool,
-           use_ai: bool, cache: Path | None, resources: ExitStack) -> dict[str, Any]:
+           use_ai: bool, cache: Path | None, resources: ExitStack,
+           requested_agents: list[str] | None = None) -> dict[str, Any]:
     actions, action_issues, _without_status, index = load_link_actions(config, paths)
     context = digest_context(config, paths)
+    source_apps = {name: src.app for name, src in config.chat_sources.items()}
     loaded = load_conversations(config, context, files_since(config, dates[0]))
     wanted = {day.isoformat() for day in dates}
     selected = [c for c in loaded.conversations.values() if wanted.intersection(activity_dates(c, context))]
@@ -432,47 +480,120 @@ def _build(config: AppConfig, dates: list[date], now: datetime, paths: PathText,
     state_root = config.processes.state_root / "ai-dailies"
     run_root = state_root / run_id
     note_state = NoteState(state_root / "notes.json")
-    incomplete = incomplete_inputs(loaded)
+    incomplete = (
+        "; ".join(filter(None, (incomplete_inputs(loaded, app=a, source_apps=source_apps) for a in requested_agents)))
+        if requested_agents is not None else incomplete_inputs(loaded)
+    )
     results: list[dict[str, Any]] = []
-    inference = None
-    api = None
-    profile = None
-    previous = ""
+    profile = DailyProfile.load(config.processes.ai_dailies.language) if use_ai else None
+    runners: dict[str, tuple[InferenceConfig, ApiClient | None]] = {}
+
+    def runner_for(app: str | None) -> tuple[InferenceConfig, ApiClient | None] | None:
+        if not use_ai:
+            return None
+        ai_settings = config.processes.ai_dailies
+        mapped = ai_settings.agent_profiles.get(app) if app else None
+        name = mapped or ai_settings.genai_profile or config.generation.genai_profile
+        if name not in runners:
+            selected_profile = config.generation.model_copy(update={"genai_profile": name})
+            inf = config.model_copy(update={"generation": selected_profile}).inference_config()
+            client: ApiClient | None = None
+            if inf.inference_options.get("limits"):
+                client = ApiClient(inf, schema_name="ai_daily")
+                resources.callback(client.close)
+            runners[name] = (inf, client)
+        return runners[name]
+
     records: list[dict[str, Any]] = []
-    if use_ai:
-        profile = DailyProfile.load(config.processes.ai_dailies.language)
-        name = config.processes.ai_dailies.genai_profile or config.generation.genai_profile
-        selected_profile = config.generation.model_copy(update={"genai_profile": name})
-        inference = config.model_copy(update={"generation": selected_profile}).inference_config()
-        if inference.inference_options.get("limits"):
-            api = ApiClient(inference, schema_name="ai_daily")
-            resources.callback(api.close)
-        seed, _ = _target(config, dates[0] - timedelta(days=1))
-        previous = (_read(seed) or b"").decode("utf-8-sig", errors="replace")
+    per_agent = config.vault.ai_dailies.per_agent
+    if per_agent:
+        if requested_agents is not None:
+            active_apps: list[str | None] = list(requested_agents)
+        else:
+            configured = [src.app for src in config.chat_sources.values() if src.enabled]
+            observed = [str(c.session["sessionRef"]["app"]) for c in selected]
+            recorded = [
+                str(rec["app"]) for rec in note_state.notes.values()
+                if isinstance(rec.get("app"), str) and rec.get("date") in wanted
+            ]
+            active_apps = list(_ordered_apps([*configured, *observed, *recorded]))
+    else:
+        active_apps = [None]
+
+    previous_by_app: dict[str | None, str] = {}
+    if use_ai and dates:
+        for app in active_apps:
+            agent_name = APP_NAMES.get(app, app) if app else None
+            seed, _ = _target(config, dates[0] - timedelta(days=1), agent=agent_name)
+            previous_by_app[app] = (_read(seed) or b"").decode("utf-8-sig", errors="replace")
+
     for day in dates:
-        items, idle = diary_items(selected, day, links, context)
-        if not items:
-            empty: dict[str, Any] = {"date": day.isoformat(), "note": "no-conversations", "conversations": 0,
-                                     "withoutAiWork": len(idle)}
-            path, relative = _target(config, day)
-            if relative in note_state.notes and path.is_file():
-                # An earlier version wrote a note for conversations that no longer count; notes are
-                # never deleted, so the person decides.
-                empty.update(note="stale", notePath=str(path), vaultPath=relative,
-                             reason="no conversation with AI work counts for this date any more; "
-                                    "the note written earlier is left as it is")
-            results.append(empty)
-            previous = (_read(path) or b"").decode("utf-8-sig", errors="replace") if use_ai else ""
-            continue
-        generation = (DailyGeneration(inference, run_root, cache, day, profile, config.processes.ai_dailies, api)
-                      if inference and profile else None)
-        result, previous = _build_day(config, day, items, now, note_state, run_root, dry_run=dry_run,
-                                      incomplete=incomplete, idle=idle, context=context, actions=actions,
-                                      previous=previous, generation=generation)
-        if generation:
-            result.update(generation.stats())
-            records.extend(generation.records)
-        results.append(result)
+        all_items, all_idle = diary_items(selected, day, links, context)
+        if per_agent:
+            # Assign subcalls attached to an interactive parent to that parent's agent;
+            # orphan non-interactive sessions remain with their own agent.
+            grouped_by_app: dict[str, list[DiaryItem]] = {}
+            for group in work_groups(all_items):
+                if _interactive(group[0]):
+                    grouped_by_app.setdefault(group[0].app, []).extend(group)
+                else:
+                    for member in group:
+                        grouped_by_app.setdefault(member.app, []).append(member)
+            for members in grouped_by_app.values():
+                members.sort(key=lambda item: (item.day["firstLocalTime"] or "", item.session_id))
+        for app in active_apps:
+            agent_name = APP_NAMES.get(app, app) if app else None
+            path, relative = _target(config, day, agent=agent_name)
+            if app is not None:
+                items = grouped_by_app.get(app, [])
+                idle = [ref for ref in all_idle if str(ref.get("app")) == app]
+                contributing = {app}
+                if app != "codex":
+                    # Non-Codex diaries can fold codex_exec subcalls; missing Codex inputs must defer rebuilds.
+                    contributing.add("codex")
+                recorded_apps = note_state.notes.get(relative, {}).get("apps")
+                if isinstance(recorded_apps, list):
+                    contributing.update(str(value) for value in recorded_apps if isinstance(value, str))
+                agent_incomplete = "; ".join(
+                    dict.fromkeys(
+                        reason for dep in sorted(contributing)
+                        if (reason := incomplete_inputs(loaded, app=dep, source_apps=source_apps))
+                    )
+                )
+            else:
+                items, idle = all_items, all_idle
+                agent_incomplete = incomplete
+            if not items:
+                empty: dict[str, Any] = {"date": day.isoformat(), "note": "no-conversations", "conversations": 0,
+                                         "withoutAiWork": len(idle)}
+                if app is not None and agent_name is not None:
+                    empty.update(app=app, agent=agent_name)
+                if agent_incomplete:
+                    empty.update(note="deferred", reason=f"inputs incomplete: {agent_incomplete}")
+                    if path.is_file():
+                        empty.update(notePath=str(path), vaultPath=relative)
+                elif relative in note_state.notes and path.is_file():
+                    # An earlier version wrote a note for conversations that no longer count; notes are
+                    # never deleted, so the person decides.
+                    empty.update(note="stale", notePath=str(path), vaultPath=relative,
+                                 reason="no conversation with AI work counts for this date any more; "
+                                        "the note written earlier is left as it is")
+                results.append(empty)
+                previous_by_app[app] = (_read(path) or b"").decode("utf-8-sig", errors="replace") if use_ai else ""
+                continue
+            pair = runner_for(app)
+            generation = (DailyGeneration(pair[0], run_root, cache, day, profile, config.processes.ai_dailies, pair[1],
+                                          agent_slug=app)
+                          if pair and profile else None)
+            result, prev = _build_day(config, day, items, now, note_state, run_root, dry_run=dry_run,
+                                      incomplete=agent_incomplete, idle=idle, context=context, actions=actions,
+                                      previous=previous_by_app.get(app, ""), generation=generation,
+                                      agent_app=app, agent_name=agent_name)
+            previous_by_app[app] = prev
+            if generation:
+                result.update(generation.stats())
+                records.extend(generation.records)
+            results.append(result)
     counts: dict[str, int] = {}
     for item in results:
         counts[item["note"]] = counts.get(item["note"], 0) + 1
@@ -495,15 +616,28 @@ def _build(config: AppConfig, dates: list[date], now: datetime, paths: PathText,
     return {**report, "ok": True, "reportPath": str(run_root / "report.json")}
 
 
-def incomplete_inputs(loaded: ConversationLoad) -> str:
+def incomplete_inputs(
+    loaded: ConversationLoad, *, app: str | None = None, source_apps: Mapping[str, str] | None = None,
+) -> str:
     """What this run could not read; empty when every configured location and file was read."""
     reasons = []
-    if loaded.unreadable:
-        reasons.append(f"{len(loaded.unreadable)} conversation files could not be read")
-    skipped = [item["source"] for item in loaded.skipped if item.get("reason") != "disabled"]
+    apps = source_apps or {}
+    unreadable = (
+        [item for item in loaded.unreadable if apps.get(item.get("source", "")) == app]
+        if app is not None else loaded.unreadable
+    )
+    if unreadable:
+        reasons.append(f"{len(unreadable)} conversation files could not be read")
+    skipped = [
+        item["source"] for item in loaded.skipped
+        if item.get("reason") != "disabled" and (app is None or apps.get(item.get("source", "")) == app)
+    ]
     if skipped:
         reasons.append("chat sources could not be read: " + ", ".join(skipped))
-    partial = [source["name"] for source in loaded.sources if source.get("notes")]
+    partial = [
+        source["name"] for source in loaded.sources
+        if source.get("notes") and (app is None or source.get("app") == app)
+    ]
     if partial:
         reasons.append("a location of these chat sources could not be read: " + ", ".join(partial))
     return "; ".join(reasons)
@@ -556,9 +690,10 @@ def _prior_corrections(
 def _build_day(config: AppConfig, day: date, items: list[DiaryItem], now: datetime, note_state: NoteState,
                run_root: Path, *, dry_run: bool, incomplete: str = "",
                idle: list[dict[str, Any]], context: DigestContext, actions: list[ActionNote],
-               previous: str, generation: DailyGeneration | None) -> tuple[dict[str, Any], str]:
+               previous: str, generation: DailyGeneration | None,
+               agent_app: str | None = None, agent_name: str | None = None) -> tuple[dict[str, Any], str]:
     summary = totals([{"day": item.day, "start": item.start} for item in items])
-    path, relative = _target(config, day)
+    path, relative = _target(config, day, agent=agent_name)
     daily_stem = _daily_stem(config, day)
 
     settings = config.processes.ai_dailies
@@ -577,13 +712,14 @@ def _build_day(config: AppConfig, day: date, items: list[DiaryItem], now: dateti
             counts = totals([{"day": i.day, "start": i.start} for i in selected])
             limit = generation.profile.payload_limit(settings)
             request = prepare_input(day, selected, context, reference, counts, limit,
-                                    scope=scope, prompt_chars=len(generation.profile.prompt("")), day_items=items)
+                                    scope=scope, prompt_chars=len(generation.profile.prompt("")), day_items=items,
+                                    agent=agent_name)
             extractions[key] = generation.generate(request, scope)
         return extractions[key]
 
     def render(identity: NoteIdentity) -> str:
         return render_note(config, day, items, summary, daily_stem, identity,
-                           extract(items, "day") if generation else None)
+                           extract(items, "day") if generation else None, agent=agent_name)
 
     def additions(new: list[DiaryItem], used: int) -> list[str]:
         nonlocal omitted_additions
@@ -620,7 +756,8 @@ def _build_day(config: AppConfig, day: date, items: list[DiaryItem], now: dateti
                          incomplete=incomplete, additions=additions if generation else None)
 
     candidates = {eid for i in items for eid in i.day["correctionCandidates"]}
-    persisted_metrics = config.processes.data_root / "ai-dailies" / "metrics" / f"{day:%Y}" / f"{day.isoformat()}.json"
+    metrics_filename = f"{day.isoformat()}-{agent_app}.json" if agent_app else f"{day.isoformat()}.json"
+    persisted_metrics = config.processes.data_root / "ai-dailies" / "metrics" / f"{day:%Y}" / metrics_filename
     prior_checks, prior_verdicts, eid_to_key, stale_sessions = (
         _prior_corrections(persisted_metrics, items, day, context) if generation else ({}, {}, {}, set())
     )
@@ -638,13 +775,17 @@ def _build_day(config: AppConfig, day: date, items: list[DiaryItem], now: dateti
         planned = NotePlan("error", None, _read(path), reason=str(exc))
     result: dict[str, Any] = {"date": day.isoformat(), "conversations": len(items), "notePath": str(path),
                               "vaultPath": relative, "withoutAiWork": len(idle or [])}
-    metrics_value = {
+    if agent_app is not None and agent_name is not None:
+        result.update(app=agent_app, agent=agent_name)
+    metrics_value: dict[str, Any] = {
         "schemaVersion": METRICS_SCHEMA_VERSION, "date": day.isoformat(), "application": __version__,
         "generatedAt": now.isoformat(timespec="seconds"), "note": relative, "incompleteInputs": incomplete,
         "totals": summary, "conversations": [redact_value(item.record()) for item in items],
         # Conversations with only slash commands or lines the application wrote that day.
         "withoutAiWork": idle or [],
     }
+    if agent_app is not None and agent_name is not None:
+        metrics_value.update(app=agent_app, agent=agent_name)
     if generation:
         evaluated = {key for _, keys in extractions for key in keys}
         checks = {k: v for k, v in prior_checks.items() if eid_to_key[k] not in evaluated}
@@ -662,7 +803,7 @@ def _build_day(config: AppConfig, day: date, items: list[DiaryItem], now: dateti
             preview = run_root.joinpath("notes", *relative.split("/"))
             atomic_write_bytes(preview, planned.content)
             result["previewPath"] = str(preview)
-        metrics = run_root / "metrics" / f"{day.isoformat()}.json"
+        metrics = run_root / "metrics" / metrics_filename
         atomic_write_json(metrics, metrics_value)
     else:
         if planned.action in {"create", "rebuild", "append"} and planned.content is not None and planned.identity:
@@ -671,13 +812,16 @@ def _build_day(config: AppConfig, day: date, items: list[DiaryItem], now: dateti
             if generation:
                 covered.update(appended_sessions if planned.action == "append"
                                else (item.session_id for item in items))
-            note_state.notes[relative] = {
+            state_record: dict[str, Any] = {
                 "date": day.isoformat(), "mode": "built" if planned.action in {"create", "rebuild"} else "appended",
                 "sha256": _sha256(planned.content), "noteId": planned.identity.note_id,
                 "created": planned.identity.created, "updated": planned.identity.updated,
                 "coveredSessions": sorted(covered), "sessions": [item.session_id for item in items],
                 "writtenAt": now.isoformat(timespec="seconds"),
             }
+            if agent_app is not None and agent_name is not None:
+                state_record.update(app=agent_app, agent=agent_name, apps=sorted({item.app for item in items}))
+            note_state.notes[relative] = state_record
             note_state.save()
         elif generation and planned.action == "unchanged":
             record = note_state.notes[relative]
@@ -685,11 +829,11 @@ def _build_day(config: AppConfig, day: date, items: list[DiaryItem], now: dateti
             if sessions != record.get("coveredSessions"):
                 record["coveredSessions"] = sessions
                 note_state.save()
-        metrics = config.processes.data_root / "ai-dailies" / "metrics" / f"{day:%Y}" / f"{day.isoformat()}.json"
+        metrics = persisted_metrics
         if planned.action == "error":
             if metrics.is_file():
                 result["metricsKept"] = f"not replaced after error: {planned.reason}"
-            metrics = run_root / "metrics" / f"{day.isoformat()}.json"
+            metrics = run_root / "metrics" / metrics_filename
             atomic_write_json(metrics, metrics_value)
         elif incomplete and metrics.is_file():
             result["metricsKept"] = f"not replaced while {incomplete}"

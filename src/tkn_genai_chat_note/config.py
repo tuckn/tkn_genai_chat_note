@@ -19,7 +19,7 @@ from tkn_genai_bridge.models import PROVIDER_NAMES
 
 from .config_validation import validate_config_layer
 from .genai_profiles import GenAIProfileConfig, default_genai_profiles
-from .process_settings import ChatSourceSettings, DigestSettings, ProcessSettings, VaultSettings
+from .process_settings import ChatSourceSettings, DigestSettings, ProcessSettings, VaultSettings, _has_field
 from .report_settings import GenAIPriceScenario, UsageReportSettings
 from .review_settings import ReviewSettings
 from .runtime import (
@@ -31,8 +31,8 @@ from .runtime import (
     atomic_write_text,
 )
 
-CONFIG_SCHEMA_VERSION: Literal["12.2.0"] = "12.2.0"
-_CONFIG_SCHEMA_VERSION_PARTS = (12, 2, 0)
+CONFIG_SCHEMA_VERSION: Literal["12.3.0"] = "12.3.0"
+_CONFIG_SCHEMA_VERSION_PARTS = (12, 3, 0)
 _CONFIG_SCHEMA_VERSION_PATTERN = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 APP_DIRECTORY_NAME = "genai_chat_note"
 CONFIG_EXAMPLE_RESOURCE = "resources/config.example.yaml"
@@ -126,7 +126,7 @@ class AppConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: Literal["12.2.0"] = CONFIG_SCHEMA_VERSION
+    schema_version: Literal["12.3.0"] = CONFIG_SCHEMA_VERSION
     sources: dict[SourceId, CodexSourceConfig] = Field(default_factory=lambda: {DEFAULT_SOURCE_ID: CodexSourceConfig()})
     cache_root: Path = Field(default_factory=default_user_cache_root)
     report_path: Path = Field(default_factory=lambda: default_app_root() / "reports")
@@ -178,6 +178,11 @@ class AppConfig(BaseModel):
         daily_profile = self.processes.ai_dailies.genai_profile
         if daily_profile is not None and daily_profile not in self.genai_profiles:
             raise ValueError(f"unknown processes.ai_dailies.genai_profile: {daily_profile!r}")
+        for agent, profile_name in self.processes.ai_dailies.agent_profiles.items():
+            if profile_name not in self.genai_profiles:
+                raise ValueError(
+                    f"unknown processes.ai_dailies.agent_profiles.{agent}: {profile_name!r}"
+                )
         for name, scenario in self.usage_report.price_scenarios.items():
             if not isinstance(scenario, GenAIPriceScenario):
                 continue
@@ -569,6 +574,7 @@ def _apply_runtime_overrides(
     working: Path,
     sources: dict[str, str],
     ai_dailies: bool,
+    ai_dailies_agents: list[str] | None = None,
 ) -> None:
     if "schema_version" in overrides:
         raise PipelineError("schema_version is configuration-source metadata and cannot be a CLI override")
@@ -619,27 +625,70 @@ def _apply_runtime_overrides(
     if requested is not None or provider is not None:
         if ai_dailies:
             daily["genai_profile"] = name
+            daily["agent_profiles"] = {}
             sources["processes.ai_dailies.genai_profile"] = "CLI option"
         generation["genai_profile"] = name
         sources["generation.genai_profile"] = "CLI option"
+    target_names = [name]
+    if ai_dailies and requested is None and provider is None:
+        vault_dailies = merged.get("vault", {}).get("ai_dailies", {})
+        per_agent = isinstance(vault_dailies, dict) and any(
+            _has_field(str(vault_dailies.get(key, "")), "agent") for key in ("dir", "filename")
+        )
+        if per_agent:
+            raw_agent_profiles = daily.get("agent_profiles")
+            mapping = raw_agent_profiles if isinstance(raw_agent_profiles, dict) else {}
+            if ai_dailies_agents:
+                apps = [value.strip().lower() for value in ai_dailies_agents if value.strip()]
+            else:
+                chat_sources = merged.get("chat_sources")
+                apps = [
+                    str(src["app"])
+                    for src in (chat_sources.values() if isinstance(chat_sources, dict) else ())
+                    if isinstance(src, dict) and src.get("enabled", True) and isinstance(src.get("app"), str)
+                ]
+            if apps:
+                target_names = list(dict.fromkeys(
+                    str(mapping.get(app) or name) for app in apps
+                ))
+    for target_name in target_names:
+        if target_name not in profiles:
+            raise PipelineError(f"unknown GenAI profile: {target_name}; define genai_profiles.{target_name}")
+        if not isinstance(profiles[target_name], dict):
+            raise PipelineError(f"genai_profiles.{target_name} must be a YAML mapping")
     for field, value in (("model", options.get("model")), ("reasoning_effort", options.get("reasoning_effort"))):
         if value is not None:
-            settings[field] = value
-            sources[f"genai_profiles.{name}.{field}"] = "CLI option"
-    kind = settings.get("provider", "codex")
+            for target_name in target_names:
+                profiles[target_name][field] = value
+                sources[f"genai_profiles.{target_name}.{field}"] = "CLI option"
     for option, required in TRANSPORT_OPTIONS.items():
         if option in options:
-            if kind != required:
+            matched = [
+                target_name for target_name in target_names
+                if profiles[target_name].get("provider", "codex") == required
+            ]
+            if not matched:
                 raise PipelineError(f"--{option.replace('_', '-')} requires an active {required} GenAI profile")
-            cli = settings.get("cli")
-            settings["cli"] = {**(cli if isinstance(cli, dict) else {}), "executable": options[option]}
-            sources[f"genai_profiles.{name}.cli.executable"] = "CLI option"
+            for target_name in matched:
+                target_settings = profiles[target_name]
+                cli = target_settings.get("cli")
+                target_settings["cli"] = {**(cli if isinstance(cli, dict) else {}), "executable": options[option]}
+                sources[f"genai_profiles.{target_name}.cli.executable"] = "CLI option"
     if "ollama_base_url" in options:
-        if kind != "ollama":
+        matched = [
+            target_name for target_name in target_names
+            if profiles[target_name].get("provider", "codex") == "ollama"
+        ]
+        if not matched:
             raise PipelineError("--ollama-base-url requires an active ollama GenAI profile")
-        ollama = settings.get("ollama")
-        settings["ollama"] = {**(ollama if isinstance(ollama, dict) else {}), "base_url": options["ollama_base_url"]}
-        sources[f"genai_profiles.{name}.ollama.base_url"] = "CLI option"
+        for target_name in matched:
+            target_settings = profiles[target_name]
+            ollama = target_settings.get("ollama")
+            target_settings["ollama"] = {
+                **(ollama if isinstance(ollama, dict) else {}),
+                "base_url": options["ollama_base_url"],
+            }
+            sources[f"genai_profiles.{target_name}.ollama.base_url"] = "CLI option"
 
 
 def resolve_app_config(
@@ -648,6 +697,7 @@ def resolve_app_config(
     cwd: Path | None = None,
     overrides: dict[str, Any] | None = None,
     ai_dailies: bool = False,
+    ai_dailies_agents: list[str] | None = None,
 ) -> ConfigResolution:
     """Load defaults, global, project, explicit, then CLI overrides."""
 
@@ -702,6 +752,7 @@ def resolve_app_config(
         working=working,
         sources=sources,
         ai_dailies=ai_dailies,
+        ai_dailies_agents=ai_dailies_agents,
     )
     try:
         config = AppConfig.model_validate(merged)
@@ -728,6 +779,7 @@ def load_app_config(
     cwd: Path | None = None,
     overrides: dict[str, Any] | None = None,
     ai_dailies: bool = False,
+    ai_dailies_agents: list[str] | None = None,
 ) -> AppConfig:
     """Load and return the effective application configuration."""
 
@@ -736,6 +788,7 @@ def load_app_config(
         cwd=cwd,
         overrides=overrides,
         ai_dailies=ai_dailies,
+        ai_dailies_agents=ai_dailies_agents,
     ).config
 
 

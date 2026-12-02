@@ -417,7 +417,7 @@ AIの日記とdreamsは、このCLIが作る新しいファイルなので、5�
 
 ### 5.4. 出力
 
-ファイル：`<ai_dailies_dir>/<西暦>/<yyyyMMdd> AI.md`（名前の形は設定）。本人のDailyと同じ名前にしない（Vault全体で同名を避け、`[[yyyyMMdd]]` が本人のDailyだけを指すようにするため）。
+ファイル：`<ai_dailies_dir>/<西暦>/<yyyyMMdd> {agent}.md`（例：`20261201 Claude Code.md`・`20261201 Codex.md`。2026-12-03決定で、生成AIエージェントごとに作成する形を推奨。設定で `{agent}` を省いた統合版 `<yyyyMMdd> AI.md` も引き続き使える）。本人のDailyと同じ名前にしない（Vault全体で同名を避け、`[[yyyyMMdd]]` が本人のDailyだけを指すようにするため）。`{agent}` を使う場合は Frontmatter に `agent: "<エージェント表示名>"` を含め、前日の持ち越しチェーン・数え上げ JSON（`<日付>-<app>.json`）・生成プロファイル（`processes.ai_dailies.agent_profiles`）もエージェントごとに分離する。
 
 ```markdown
 ---

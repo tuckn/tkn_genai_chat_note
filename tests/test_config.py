@@ -188,7 +188,7 @@ def test_config_file_requires_schema_version(tmp_path: Path) -> None:
         ('"9.0.0"', "does not convert older files"),
         ('"10.0.0"', "does not convert older files"),
         ('"11.1.0"', "does not convert older files"),
-        ('"12.3.0"', "unsupported newer configuration schema_version"),
+        ('"12.4.0"', "unsupported newer configuration schema_version"),
         ('"13.0.0"', "unsupported newer configuration schema_version"),
     ],
 )
@@ -463,4 +463,83 @@ def test_old_acquisition_wrappers_are_rejected_in_schema_7(tmp_path: Path, key: 
     path = tmp_path / "config.yaml"
     write_yaml(path, {key: {}})
     with pytest.raises(PipelineError, match="unknown configuration key"):
+        load_app_config(explicit_path=path, cwd=tmp_path)
+
+
+def test_per_agent_ai_dailies_template_and_agent_profiles_validation(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    write_yaml(path, {
+        "schema_version": "12.3.0",
+        "processes": {
+            "ai_dailies": {
+                "genai_profile": "claude-default",
+                "agent_profiles": {"claude-code": "claude-default", "codex": "codex-default"},
+            }
+        },
+        "vault": {
+            "ai_dailies": {"dir": "fleeting/aiDailies/{date:%Y}", "filename": "{date:%Y%m%d} {agent}.md"},
+        },
+    })
+    config = load_app_config(explicit_path=path, cwd=tmp_path)
+    assert config.vault.ai_dailies.per_agent is True
+    assert config.vault.ai_dailies.relative_path(
+        __import__("datetime").date(2026, 12, 1), agent="Claude Code"
+    ) == "fleeting/aiDailies/2026/20261201 Claude Code.md"
+    assert config.processes.ai_dailies.agent_profiles == {
+        "claude-code": "claude-default",
+        "codex": "codex-default",
+    }
+
+    overridden = load_app_config(
+        explicit_path=path, cwd=tmp_path, overrides={"profile": "claude-default"}, ai_dailies=True
+    )
+    assert overridden.processes.ai_dailies.genai_profile == "claude-default"
+    assert overridden.processes.ai_dailies.agent_profiles == {}
+
+    # Scoped --reasoning-effort and transport options apply only to the targeted agent's profile.
+    codex_only = load_app_config(
+        explicit_path=path,
+        cwd=tmp_path,
+        overrides={"reasoning_effort": "xhigh", "codex_executable": "codex-custom"},
+        ai_dailies=True,
+        ai_dailies_agents=["codex"],
+    )
+    assert codex_only.genai_profiles["codex-default"].reasoning_effort == "xhigh"
+    assert codex_only.genai_profiles["codex-default"].bridge.cli is not None
+    assert codex_only.genai_profiles["codex-default"].bridge.cli.executable == "codex-custom"
+    assert codex_only.genai_profiles["claude-default"].bridge.reasoning_effort is None
+
+    claude_only = load_app_config(
+        explicit_path=path,
+        cwd=tmp_path,
+        overrides={"claude_executable": "claude-custom"},
+        ai_dailies=True,
+        ai_dailies_agents=["claude-code"],
+    )
+    assert claude_only.genai_profiles["claude-default"].bridge.cli is not None
+    assert claude_only.genai_profiles["claude-default"].bridge.cli.executable == "claude-custom"
+
+    # Earlier schema 12 minors remain readable.
+    for minor in ("12.0.0", "12.1.0", "12.2.0"):
+        path.write_text(f'schema_version: "{minor}"\n', encoding="utf-8")
+        assert load_app_config(explicit_path=path, cwd=tmp_path).schema_version == "12.3.0"
+
+    # Reject invalid agent key, unknown profile, or format spec on {agent}.
+    write_yaml(path, {"processes": {"ai_dailies": {"agent_profiles": {"unknown-ai": "codex-default"}}}})
+    with pytest.raises(PipelineError, match="unknown agent"):
+        load_app_config(explicit_path=path, cwd=tmp_path)
+
+    write_yaml(path, {"processes": {"ai_dailies": {"agent_profiles": {"codex": "no-such-profile"}}}})
+    with pytest.raises(PipelineError, match="unknown processes.ai_dailies.agent_profiles.codex"):
+        load_app_config(explicit_path=path, cwd=tmp_path)
+
+    write_yaml(path, {"vault": {"ai_dailies": {"filename": "{date:%Y%m%d} {agent:s}.md"}}})
+    with pytest.raises(PipelineError, match="format specification"):
+        load_app_config(explicit_path=path, cwd=tmp_path)
+
+    write_yaml(path, {"vault": {"ai_dailies": {
+        "dir": "ai-dailies/{agent}/{date:%Y}",
+        "filename": "{date:%Y%m%d} AI.md",
+    }}})
+    with pytest.raises(PipelineError, match="must include \\{agent\\}"):
         load_app_config(explicit_path=path, cwd=tmp_path)

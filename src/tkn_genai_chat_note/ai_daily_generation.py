@@ -202,6 +202,7 @@ class DailyGeneration:
     profile: DailyProfile
     settings: AiDailiesProcessSettings
     api: ApiClient | None
+    agent_slug: str | None = None
     counts: Counter[str] = field(default_factory=Counter)
     records: list[dict[str, Any]] = field(default_factory=list)
     calls: int = 0
@@ -212,14 +213,16 @@ class DailyGeneration:
                 **{k: self.counts[k] for k in COUNTS}}
 
     def generate(self, request: DailyInput, scope: str) -> Extraction:
-        root = self.run_root / self.day.isoformat() / scope
+        day_root = self.run_root / self.day.isoformat()
+        root = (day_root / self.agent_slug / scope) if self.agent_slug else (day_root / scope)
         schema = self.profile.schema
         body = compact(request.payload)
         aliases = {a: e.id for a, e in request.aliases.items()}
         identity = [
             body, aliases, request.parent_citations, sorted(request.task_candidates), schema,
             self.profile.instructions, self.profile.repair, self.profile.metadata,
-            self.config.inference_options, self.config.model_timeout_seconds, self.settings.model_dump(),
+            self.config.inference_options, self.config.model_timeout_seconds,
+            self.settings.model_dump(exclude={"agent_profiles"}),
         ]
         key = hashlib.sha256(compact(identity).encode()).hexdigest()
         if root.exists():
@@ -254,7 +257,9 @@ class DailyGeneration:
             prompt = self.profile.prompt(body, error)
             atomic_write_json(root / f"request-{attempt}.json", {"prompt": prompt, "schema": schema})
             journal = UsageJournal(self.run_root.parent / "usage" / self.run_root.name, {
-                "runId": self.run_root.name, "threadId": self.day.isoformat(), "sourceId": "ai-dailies",
+                "runId": self.run_root.name,
+                "threadId": f"{self.day.isoformat()}/{self.agent_slug}" if self.agent_slug else self.day.isoformat(),
+                "sourceId": "ai-dailies",
                 "command": "ai-dailies build", "generationProfile": self.config.generation_profile,
                 "stage": "extract" if attempt == 1 else "repair",
             })
