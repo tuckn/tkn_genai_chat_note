@@ -109,8 +109,9 @@ class ApiClient:
     Resuming reuses generation checkpoints but starts a new command budget.
     """
 
-    def __init__(self, config: InferenceConfig) -> None:
+    def __init__(self, config: InferenceConfig, *, schema_name: str = "review_note") -> None:
         self.config = config
+        self.schema_name = schema_name
         self.options = getattr(config, "inference_options", {})
         self.limits = ApiLimits.model_validate(self.options.get("limits", {}))
         self.azure = self.options["azure"] if config.provider == "azure-openai" else None
@@ -166,7 +167,7 @@ class ApiClient:
         return GenerationRequest(
             prompt=alias_prompt(prompt, mapping),
             output_schema=strict_schema(schema, list(mapping.values())),
-            schema_name="review_note",
+            schema_name=self.schema_name,
         )
 
     def body(self, prompt: str, schema: dict[str, Any]) -> dict[str, Any]:

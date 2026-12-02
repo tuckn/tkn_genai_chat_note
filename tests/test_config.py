@@ -188,7 +188,7 @@ def test_config_file_requires_schema_version(tmp_path: Path) -> None:
         ('"9.0.0"', "does not convert older files"),
         ('"10.0.0"', "does not convert older files"),
         ('"11.1.0"', "does not convert older files"),
-        ('"12.2.0"', "unsupported newer configuration schema_version"),
+        ('"12.3.0"', "unsupported newer configuration schema_version"),
         ('"13.0.0"', "unsupported newer configuration schema_version"),
     ],
 )

@@ -1,0 +1,347 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "description": {
+      "type": "string"
+    },
+    "sections": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "今日やったこと": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/item"
+          }
+        },
+        "うまくいったこと": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/item"
+          }
+        },
+        "うまくいかなかったこと": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/item"
+          }
+        },
+        "本人から学んだこと": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/lesson"
+          }
+        },
+        "持ち越し": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/item"
+          }
+        }
+      },
+      "required": [
+        "今日やったこと",
+        "うまくいったこと",
+        "うまくいかなかったこと",
+        "本人から学んだこと",
+        "持ち越し"
+      ]
+    },
+    "correctionChecks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "evidenceId": {
+            "type": "string"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "confirmed",
+              "false_positive",
+              "insufficient"
+            ]
+          }
+        },
+        "required": [
+          "evidenceId",
+          "verdict"
+        ]
+      }
+    },
+    "discardedAsChangelog": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/classification"
+      },
+      "maxItems": 5
+    },
+    "falsePositiveCorrections": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/classification"
+      }
+    },
+    "carryoverStatuses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "progressed",
+              "resolved",
+              "still_open",
+              "untouched"
+            ]
+          },
+          "evidenceIds": {
+            "$ref": "#/$defs/evidenceIds"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "evidenceIds"
+        ]
+      }
+    },
+    "descriptionSources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "section": {
+            "type": "string",
+            "enum": [
+              "今日やったこと",
+              "うまくいったこと",
+              "うまくいかなかったこと",
+              "本人から学んだこと",
+              "持ち越し"
+            ]
+          },
+          "index": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "section",
+          "index"
+        ]
+      }
+    }
+  },
+  "required": [
+    "description",
+    "sections",
+    "correctionChecks",
+    "discardedAsChangelog",
+    "falsePositiveCorrections",
+    "carryoverStatuses",
+    "descriptionSources"
+  ],
+  "$defs": {
+    "text": {
+      "type": "string"
+    },
+    "evidenceIds": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "userQuote": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "item": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "$ref": "#/$defs/text"
+            },
+            "evidenceIds": {
+              "$ref": "#/$defs/evidenceIds"
+            },
+            "carryoverId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "text",
+            "evidenceIds",
+            "carryoverId"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "$ref": "#/$defs/text"
+            },
+            "evidenceIds": {
+              "$ref": "#/$defs/evidenceIds"
+            },
+            "actions": {
+              "$ref": "#/$defs/actions"
+            },
+            "carryoverId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "text",
+            "evidenceIds",
+            "actions",
+            "carryoverId"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "$ref": "#/$defs/text"
+            },
+            "evidenceIds": {
+              "$ref": "#/$defs/evidenceIds"
+            },
+            "userQuote": {
+              "$ref": "#/$defs/userQuote"
+            },
+            "carryoverId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "text",
+            "evidenceIds",
+            "userQuote",
+            "carryoverId"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "$ref": "#/$defs/text"
+            },
+            "evidenceIds": {
+              "$ref": "#/$defs/evidenceIds"
+            },
+            "userQuote": {
+              "$ref": "#/$defs/userQuote"
+            },
+            "actions": {
+              "$ref": "#/$defs/actions"
+            },
+            "carryoverId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "text",
+            "evidenceIds",
+            "userQuote",
+            "actions",
+            "carryoverId"
+          ]
+        }
+      ]
+    },
+    "classification": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "evidenceIds": {
+          "$ref": "#/$defs/evidenceIds"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "evidenceIds",
+        "reason"
+      ]
+    },
+    "lesson": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "$ref": "#/$defs/text"
+        },
+        "evidenceIds": {
+          "$ref": "#/$defs/evidenceIds"
+        },
+        "userQuote": {
+          "$ref": "#/$defs/userQuote"
+        },
+        "actions": {
+          "$ref": "#/$defs/actions"
+        },
+        "carryoverId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "basis": {
+          "type": "string",
+          "enum": [
+            "criterion",
+            "preference",
+            "correction",
+            "request",
+            "handoff",
+            "scope"
+          ]
+        }
+      },
+      "required": [
+        "text",
+        "evidenceIds",
+        "userQuote",
+        "actions",
+        "carryoverId",
+        "basis"
+      ]
+    }
+  }
+}

@@ -1,8 +1,4 @@
-"""`ai-dailies build`: the AI's diary of a local date, made without generative AI (design 5, stage 2a).
-
-For each date the diary lists the day's Codex and Claude Code conversations (title, working
-folder, linked Actions) and the counts of design 5.3; the other sections stay empty until
-stage 2b. The counts are kept below `processes.data_root/ai-dailies/metrics/`.
+"""Build the AI's diary from source-cited extraction or stage 2a mechanical counts.
 
 The note goes to `vault.ai_dailies` only for a finished day. A new note is created; a note still
 exactly as this command last wrote it is rebuilt; a note the person changed is not rebuilt, and
@@ -19,6 +15,7 @@ import json
 import os
 import re
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -37,13 +34,20 @@ from .action_links import (
     load_conversations,
     load_link_actions,
 )
+from .ai_daily_context import diary_context, dream_headings
+from .ai_daily_generation import COUNTS, DailyGeneration, DailyProfile, Extraction
+from .ai_daily_input import DailyContractError, prepare_input, work_groups
 from .ai_daily_metrics import activity_dates, day_metrics, score, start_date, start_metrics, totals, work_dates
+from .ai_daily_render import diary_page, item_line
+from .ai_daily_text import SECTIONS, redact, redact_value
+from .api_inference import ApiClient
 from .config import AppConfig
 from .digests import PASTED_BLOCK, DigestContext, digest_cache_root
+from .generation_usage import usage_totals
 from .locks import exclusive_lock
 from .path_text import PathText
 from .runtime import PipelineError, atomic_write_bytes, atomic_write_json
-from .safety import redact_secret_like_content
+from .vault_actions import ActionNote
 
 PROCESSOR = "tkn-genai-chat-note"
 METRICS_SCHEMA_VERSION = "1.0.0"
@@ -55,24 +59,10 @@ MAX_ACTIONS = 3
 TOP_CONVERSATIONS = 3
 TITLE_CHARS = 60
 APP_NAMES = {"codex": "Codex", "claude-code": "Claude Code"}
-SECTIONS = ("今日やったこと", "うまくいったこと", "うまくいかなかったこと", "本人から学んだこと", "持ち越し")
 FAILURE_LABELS = {"not-found": "ファイルがない", "permission": "権限", "encoding": "文字コード",
                   "timeout": "時間切れ", "too-large": "大きすぎる", "other": "その他"}
-EXTRA_SECRETS = (
-    re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"),
-    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
-    re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
-    re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}"),
-)
 PLAIN = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
 UPDATED_LINE = re.compile(r"^updated:[^\r\n]*", re.MULTILINE)
-
-
-def redact(text: str) -> str:
-    value = redact_secret_like_content(text)
-    for pattern in EXTRA_SECRETS:
-        value = pattern.sub("[REDACTED]", value)
-    return value
 
 
 def _one_line(text: str, limit: int) -> str:
@@ -143,7 +133,8 @@ class DiaryItem:
         session = self.conversation.session
         return {
             "sessionRef": session["sessionRef"], "title": session.get("title"), "cwd": session["cwd"],
-            "repo": session["repo"], "decision": (self.row or {}).get("decision"),
+            "repo": session["repo"], "originator": session.get("originator", ""),
+            "decision": (self.row or {}).get("decision"),
             "actions": [link["action"] for link in (self.row or {}).get("links", [])],
             "subagentFiles": len(self.conversation.subagents),
             "digest": {"relativePath": self.conversation.digest["file"]["relativePath"],
@@ -217,20 +208,29 @@ class NoteIdentity:
 
 
 def render_note(config: AppConfig, day: date, items: list[DiaryItem], summary: dict[str, Any],
-                daily_stem: str | None, identity: NoteIdentity) -> str:
+                daily_stem: str | None, identity: NoteIdentity, extraction: Extraction | None = None) -> str:
     settings = config.vault.ai_dailies
     actions = list(dict.fromkeys(name for item in items for name in item.actions()))
     apps = "・".join(APP_NAMES[app] for app in APP_NAMES if any(item.app == app for item in items))
     title = _stem(settings.filename.format(date=day))
     description = (f"{day.isoformat()}の{apps}の会話 {len(items)}件の一覧と、つまずきの数え上げ。"
                    "生成AIを使わずに作ったため、うまくいったこと・本人から学んだこと・持ち越しはまだ書いていない")
+    generator = PROCESSOR
+    if extraction:
+        generator += f" ({extraction.model})"
+        actions = [redact(a) for a in actions]
+        title = redact(title)
+        limit = config.processes.ai_dailies.max_output_chars - 1
+        body, description = diary_page(extraction, summary, daily_stem, limit)
     note_type = settings.type if PLAIN.fullmatch(settings.type) else _yaml(settings.type)
     lines = ["---", f"type: {note_type}", f"schemaVersion: {_yaml(settings.schema_version)}",
              f"title: {_yaml(title)}", f"description: {_yaml(description)}"]
     lines += ["actions:", *(f"  - {_yaml(f'[[{name}]]')}" for name in actions)] if actions else ["actions: []"]
-    lines += [f"generator: {_yaml(PROCESSOR)}", "reviewStatus: unreviewed",
+    lines += [f"generator: {_yaml(generator)}", "reviewStatus: unreviewed",
               f"created: {_yaml(identity.created)}", f"updated: {_yaml(identity.updated)}",
               f"noteId: {_yaml(identity.note_id)}", "---", ""]
+    if extraction:
+        return "\n".join(lines) + "\n" + body
     if daily_stem:
         lines += [f"本人のDaily：[[{daily_stem}]]", ""]
     done = [item.line() for item in items[:MAX_ITEMS]]
@@ -252,19 +252,15 @@ def _frontmatter_value(text: str, key: str) -> str | None:
     return found.group(1).strip().strip("'\"") if found else None
 
 
-def append_text(existing: bytes, items: list[DiaryItem], when: datetime) -> bytes | None:
-    """The person's note with the conversations it does not name yet appended; None when there are none.
+def append_text(existing: bytes, additions: list[str], when: datetime) -> bytes:
+    """Append the new conversation lines to the existing note.
 
     Only the `updated` line of the Frontmatter changes; the BOM and the line breaks stay as they were.
     """
     bom = existing.startswith(codecs.BOM_UTF8)
     text = existing.decode("utf-8-sig", errors="strict")
-    known = text.casefold()
-    new = [item for item in items if item.session_id.casefold() not in known]
-    if not new:
-        return None
     newline = "\r\n" if "\r\n" in text else "\n"
-    block = ["", f"## 追加（{when:%Y-%m-%d %H:%M}）", "", *(item.line() for item in new)]
+    block = ["", f"## 追加（{when:%Y-%m-%d %H:%M}）", "", *additions]
     result = text.rstrip("\r\n") + newline + newline.join(block) + newline
     head = re.match(r"\A---\r?\n.*?\r?\n---", result, re.DOTALL)
     if head and UPDATED_LINE.search(head.group(0)):
@@ -283,7 +279,8 @@ class NotePlan:
 
 
 def plan_note(path: Path, day: str, record: dict[str, Any] | None, render: Callable[[NoteIdentity], str],
-              items: list[DiaryItem], now: datetime, *, incomplete: str = "") -> NotePlan:
+              items: list[DiaryItem], now: datetime, *, incomplete: str = "",
+              additions: Callable[[list[DiaryItem], int], list[str]] | None = None) -> NotePlan:
     """What to do with the diary note of one date (design 5.5).
 
     `incomplete` names the conversations or locations this run could not read; a note is then not
@@ -301,6 +298,8 @@ def plan_note(path: Path, day: str, record: dict[str, Any] | None, render: Calla
         return NotePlan("create", render(identity).encode("utf-8"), None, identity)
     if record and record.get("mode") == "built" and record.get("sha256") == _sha256(existing):
         kept = NoteIdentity(record["noteId"], record["created"], record["updated"])
+        if incomplete and additions:
+            return NotePlan("deferred", None, existing, reason=f"not rebuilt while {incomplete}")
         content = render(kept).encode("utf-8")
         if content == existing:
             return NotePlan("unchanged", None, existing, kept)
@@ -310,14 +309,25 @@ def plan_note(path: Path, day: str, record: dict[str, Any] | None, render: Calla
         identity = NoteIdentity(kept.note_id, kept.created, stamp)
         return NotePlan("rebuild", render(identity).encode("utf-8"), existing, identity)
     try:
-        appended = append_text(existing, items, now)
+        existing_text = existing.decode("utf-8-sig")
     except UnicodeDecodeError:
         return NotePlan("kept", None, existing, reason="the note is not UTF-8; left as it is")
-    if appended is None:
+    known_text = existing_text.casefold()
+    # A themed diary may only cite a few representative sessions. Its coverage survives a human edit.
+    covered = set((record or {}).get("coveredSessions", []))
+    new = [i for i in items if i.session_id.casefold() not in known_text and i.session_id not in covered]
+    if not new:
         return NotePlan("kept", None, existing, reason="changed by the person; no conversation to add")
     modified = datetime.fromtimestamp(path.stat().st_mtime, now.tzinfo)
     if now - modified < timedelta(minutes=QUIET_MINUTES):
         return NotePlan("deferred", None, existing, reason=f"changed in the last {QUIET_MINUTES} minutes")
+    existing_body = re.sub(r"\A---\r?\n.*?\r?\n---\r?\n", "", existing_text, count=1, flags=re.DOTALL)
+    header = f"\n\n## 追加（{now:%Y-%m-%d %H:%M}）\n\n"
+    used = len(existing_body.rstrip("\r\n").replace("\r\n", "\n") + header)
+    lines = additions(new, used) if additions else [i.line() for i in new]
+    if not lines:
+        return NotePlan("deferred", None, existing, reason="no complete addition fits the diary length limit")
+    appended = append_text(existing, lines, now)
     text = appended.decode("utf-8-sig")
     identity = NoteIdentity(_frontmatter_value(text, "noteId") or "", _frontmatter_value(text, "created") or "",
                             stamp)
@@ -373,7 +383,7 @@ def _dates(end: date | None, days: int, now: datetime, dry_run: bool) -> list[da
 
 
 def build_ai_dailies(config: AppConfig, *, dry_run: bool, end: date | None = None, days: int = 1,
-                  now: datetime | None = None) -> dict[str, Any]:
+                  now: datetime | None = None, no_ai: bool = False, no_cache: bool = False) -> dict[str, Any]:
     if config.vault.root is None:
         raise PipelineError("vault.root is not configured; ai-dailies build writes to vault.ai_dailies")
     if not 1 <= days <= 366:
@@ -382,13 +392,17 @@ def build_ai_dailies(config: AppConfig, *, dry_run: bool, end: date | None = Non
     current = (now or datetime.now(zone)).astimezone(zone)
     dates = _dates(end, days, current, dry_run)
     paths = PathText(config.path_aliases)
-    check_work_roots(config, paths)
-    # --dry-run writes the state root and the digest cache, never processes.data_root.
+    settings = config.processes.ai_dailies
+    use_ai = settings.use_ai and not no_ai
+    cache = config.cache_root / "ai-dailies" if use_ai and settings.cache and not no_cache else None
+    extra = (("the diary cache (cache_root/ai-dailies)", cache),) if cache else ()
+    check_work_roots(config, paths, extra=extra)
+    # Previews, model artifacts, and enabled caches must be isolated from kept data.
     data = config.processes.data_root
     others = [("processes.state_root", config.processes.state_root)]
     if config.digests.cache:
         others.append(("the digest cache (cache_root/digests)", digest_cache_root(config.cache_root)))
-    for name, other in others:
+    for name, other in [*others, *extra]:
         for left, right in ((str(other), str(data)), (str(other.resolve()), str(data.resolve()))):
             if paths.is_within(left, right) or paths.is_within(right, left):
                 raise PipelineError(f"{name} must not overlap processes.data_root: {other}, {data}")
@@ -396,11 +410,15 @@ def build_ai_dailies(config: AppConfig, *, dry_run: bool, end: date | None = Non
     if len(set(targets)) != len(targets):
         raise PipelineError("vault.ai_dailies names the same note for two of the dates; use the full date")
     state_root = config.processes.state_root / "ai-dailies"
-    with exclusive_lock(state_root / ".lock", f"another ai-dailies build is running: {state_root}", create_parent=True):
-        return _build(config, dates, current, paths, dry_run=dry_run)
+    with ExitStack() as resources:
+        lock = exclusive_lock(state_root / ".lock", f"another ai-dailies build is running: {state_root}",
+                              create_parent=True)
+        resources.enter_context(lock)
+        return _build(config, dates, current, paths, dry_run=dry_run, use_ai=use_ai, cache=cache, resources=resources)
 
 
-def _build(config: AppConfig, dates: list[date], now: datetime, paths: PathText, *, dry_run: bool) -> dict[str, Any]:
+def _build(config: AppConfig, dates: list[date], now: datetime, paths: PathText, *, dry_run: bool,
+           use_ai: bool, cache: Path | None, resources: ExitStack) -> dict[str, Any]:
     actions, action_issues, _without_status, index = load_link_actions(config, paths)
     context = digest_context(config, paths)
     loaded = load_conversations(config, context, files_since(config, dates[0]))
@@ -416,6 +434,21 @@ def _build(config: AppConfig, dates: list[date], now: datetime, paths: PathText,
     note_state = NoteState(state_root / "notes.json")
     incomplete = incomplete_inputs(loaded)
     results: list[dict[str, Any]] = []
+    inference = None
+    api = None
+    profile = None
+    previous = ""
+    records: list[dict[str, Any]] = []
+    if use_ai:
+        profile = DailyProfile.load(config.processes.ai_dailies.language)
+        name = config.processes.ai_dailies.genai_profile or config.generation.genai_profile
+        selected_profile = config.generation.model_copy(update={"genai_profile": name})
+        inference = config.model_copy(update={"generation": selected_profile}).inference_config()
+        if inference.inference_options.get("limits"):
+            api = ApiClient(inference, schema_name="ai_daily")
+            resources.callback(api.close)
+        seed, _ = _target(config, dates[0] - timedelta(days=1))
+        previous = (_read(seed) or b"").decode("utf-8-sig", errors="replace")
     for day in dates:
         items, idle = diary_items(selected, day, links, context)
         if not items:
@@ -429,16 +462,27 @@ def _build(config: AppConfig, dates: list[date], now: datetime, paths: PathText,
                              reason="no conversation with AI work counts for this date any more; "
                                     "the note written earlier is left as it is")
             results.append(empty)
+            previous = (_read(path) or b"").decode("utf-8-sig", errors="replace") if use_ai else ""
             continue
-        results.append(_build_day(config, day, items, now, note_state, run_root, dry_run=dry_run,
-                                  incomplete=incomplete, idle=idle))
+        generation = (DailyGeneration(inference, run_root, cache, day, profile, config.processes.ai_dailies, api)
+                      if inference and profile else None)
+        result, previous = _build_day(config, day, items, now, note_state, run_root, dry_run=dry_run,
+                                      incomplete=incomplete, idle=idle, context=context, actions=actions,
+                                      previous=previous, generation=generation)
+        if generation:
+            result.update(generation.stats())
+            records.extend(generation.records)
+        results.append(result)
     counts: dict[str, int] = {}
     for item in results:
         counts[item["note"]] = counts.get(item["note"], 0) + 1
-    deferred = sum(1 for item in results if item["note"] == "deferred")
+    complete = not any(item["note"] in {"error", "deferred"} or item.get("omittedAdditions") for item in results)
+    stats = {k: sum(item.get(k, 0) for item in results) for k in ("modelCalls", "cacheHits", *COUNTS)}
     report = {
         "schemaVersion": REPORT_SCHEMA_VERSION, "runId": run_id, "dryRun": dry_run,
-        "dates": [day.isoformat() for day in dates], "generativeAiUsed": False, "vaultWritten": not dry_run and any(
+        "dates": [day.isoformat() for day in dates], "complete": complete,
+        "generativeAiUsed": bool(stats["modelCalls"] or stats["cacheHits"]), **stats, "usage": usage_totals(records),
+        "vaultWritten": not dry_run and any(
             item["note"] in {"created", "rebuilt", "appended"} for item in results),
         "notes": counts, "days": results, "sources": loaded.sources, "skippedSources": loaded.skipped,
         "digests": dict(loaded.digest_status),
@@ -448,7 +492,7 @@ def _build(config: AppConfig, dates: list[date], now: datetime, paths: PathText,
     }
     atomic_write_json(run_root / "report.json", report)
     atomic_write_json(state_root / "last-run.json", {"runId": run_id, "reportPath": str(run_root / "report.json")})
-    return {**report, "ok": True, "complete": deferred == 0, "reportPath": str(run_root / "report.json")}
+    return {**report, "ok": True, "reportPath": str(run_root / "report.json")}
 
 
 def incomplete_inputs(loaded: ConversationLoad) -> str:
@@ -465,30 +509,154 @@ def incomplete_inputs(loaded: ConversationLoad) -> str:
     return "; ".join(reasons)
 
 
+def _prior_corrections(
+    metrics_path: Path, items: list[DiaryItem], day: date, context: DigestContext,
+) -> tuple[dict[str, bool], dict[str, str], dict[str, tuple[str, str, str]], set[tuple[str, str, str]]]:
+    """Load saved correction judgments for still-present day evidence and flag hash-changed sessions."""
+    day_iso = day.isoformat()
+    eid_to_key: dict[str, tuple[str, str, str]] = {}
+    prefix_to_key: dict[str, tuple[str, str, str]] = {}
+    for item in items:
+        session = item.conversation.session
+        only_day = len(activity_dates(item.conversation, context)) == 1
+        for rec in session["userRequests"]:
+            local = context.local(rec.get("timestamp") or "")
+            on_day = local.date().isoformat() == day_iso if local else only_day
+            if on_day and not rec.get("slashCommand"):
+                eid = rec["evidenceId"]
+                eid_to_key[eid] = item.conversation.key
+                prefix_to_key[eid.partition("@")[0]] = item.conversation.key
+    prior_checks: dict[str, bool] = {}
+    prior_verdicts: dict[str, str] = {}
+    stale_sessions: set[tuple[str, str, str]] = set()
+    if metrics_path.is_file():
+        try:
+            saved = json.loads(metrics_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            saved = None
+        if isinstance(saved, dict):
+            raw_checks = saved.get("correctionChecks")
+            if isinstance(raw_checks, dict):
+                for k, v in raw_checks.items():
+                    if not (isinstance(k, str) and isinstance(v, bool)):
+                        continue
+                    if k in eid_to_key:
+                        prior_checks[k] = v
+                    elif (key := prefix_to_key.get(k.partition("@")[0])) is not None:
+                        stale_sessions.add(key)
+            raw_verdicts = saved.get("correctionVerdicts")
+            if isinstance(raw_verdicts, dict):
+                prior_verdicts = {
+                    k: v for k, v in raw_verdicts.items()
+                    if isinstance(k, str) and isinstance(v, str) and k in eid_to_key
+                }
+    return prior_checks, prior_verdicts, eid_to_key, stale_sessions
+
+
 def _build_day(config: AppConfig, day: date, items: list[DiaryItem], now: datetime, note_state: NoteState,
                run_root: Path, *, dry_run: bool, incomplete: str = "",
-               idle: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+               idle: list[dict[str, Any]], context: DigestContext, actions: list[ActionNote],
+               previous: str, generation: DailyGeneration | None) -> tuple[dict[str, Any], str]:
     summary = totals([{"day": item.day, "start": item.start} for item in items])
     path, relative = _target(config, day)
     daily_stem = _daily_stem(config, day)
 
+    settings = config.processes.ai_dailies
+    extractions: dict[tuple[str, tuple[tuple[str, str, str], ...]], Extraction] = {}
+    appended_sessions: set[str] = set()
+    omitted_additions = 0
+
+    def extract(selected: list[DiaryItem], scope: str) -> Extraction:
+        assert generation is not None
+        key = (scope, tuple(i.conversation.key for i in selected))
+        if key not in extractions:
+            linked = {link["action"] for i in selected for link in (i.row or {}).get("links", [])}
+            reference = diary_context(previous, dream_headings(config.vault, day),
+                                      [a for a in actions if a.relative_path in linked], settings.max_context_chars,
+                                      as_of=day)
+            counts = totals([{"day": i.day, "start": i.start} for i in selected])
+            limit = generation.profile.payload_limit(settings)
+            request = prepare_input(day, selected, context, reference, counts, limit,
+                                    scope=scope, prompt_chars=len(generation.profile.prompt("")), day_items=items)
+            extractions[key] = generation.generate(request, scope)
+        return extractions[key]
+
     def render(identity: NoteIdentity) -> str:
-        return render_note(config, day, items, summary, daily_stem, identity)
+        return render_note(config, day, items, summary, daily_stem, identity,
+                           extract(items, "day") if generation else None)
+
+    def additions(new: list[DiaryItem], used: int) -> list[str]:
+        nonlocal omitted_additions
+        appended_sessions.clear()
+        omitted_additions = 0
+        if used >= settings.max_output_chars:
+            return []
+        entries = extract(new, "addition").sections[SECTIONS[0]]
+        if not entries:
+            raise DailyContractError("addition needs a cited work theme")
+        lines = []
+        cited_ids: set[str] = set()
+        for entry in entries[:6]:
+            line = item_line(entry)
+            if used + len(line) + 1 <= settings.max_output_chars:
+                lines.append(line)
+                used += len(line) + 1
+                for eid in entry["evidenceIds"]:
+                    parts = eid.split("/", 2)
+                    if len(parts) == 3:
+                        cited_ids.add(parts[2].split("@", 1)[0].casefold())
+            else:
+                omitted_additions += 1
+        new_by_id = {item.session_id.casefold(): item.session_id for item in new}
+        appended_sessions.update(new_by_id[sid] for sid in cited_ids if sid in new_by_id)
+        for group in work_groups(items):
+            group_ids = {member.session_id.casefold() for member in group}
+            if group_ids & cited_ids:
+                appended_sessions.update(new_by_id[sid] for sid in group_ids if sid in new_by_id)
+        return lines
 
     def plan() -> NotePlan:
         return plan_note(path, day.isoformat(), note_state.notes.get(relative), render, items, now,
-                         incomplete=incomplete)
+                         incomplete=incomplete, additions=additions if generation else None)
 
-    planned = plan()
+    candidates = {eid for i in items for eid in i.day["correctionCandidates"]}
+    persisted_metrics = config.processes.data_root / "ai-dailies" / "metrics" / f"{day:%Y}" / f"{day.isoformat()}.json"
+    prior_checks, prior_verdicts, eid_to_key, stale_sessions = (
+        _prior_corrections(persisted_metrics, items, day, context) if generation else ({}, {}, {}, set())
+    )
+    try:
+        planned = plan()
+        if generation and not incomplete:
+            evaluated = {key for _, keys in extractions for key in keys}
+            preserved = {k for k in prior_checks if eid_to_key[k] not in evaluated}
+            checked = {eid for extraction in extractions.values() for eid in extraction.checks} | preserved
+            if (candidates - checked) or (stale_sessions - evaluated):
+                extract(items, "day")
+        if not dry_run:
+            planned = _write(path, planned, plan)
+    except DailyContractError as exc:
+        planned = NotePlan("error", None, _read(path), reason=str(exc))
     result: dict[str, Any] = {"date": day.isoformat(), "conversations": len(items), "notePath": str(path),
                               "vaultPath": relative, "withoutAiWork": len(idle or [])}
     metrics_value = {
         "schemaVersion": METRICS_SCHEMA_VERSION, "date": day.isoformat(), "application": __version__,
         "generatedAt": now.isoformat(timespec="seconds"), "note": relative, "incompleteInputs": incomplete,
-        "totals": summary, "conversations": [item.record() for item in items],
+        "totals": summary, "conversations": [redact_value(item.record()) for item in items],
         # Conversations with only slash commands or lines the application wrote that day.
         "withoutAiWork": idle or [],
     }
+    if generation:
+        evaluated = {key for _, keys in extractions for key in keys}
+        checks = {k: v for k, v in prior_checks.items() if eid_to_key[k] not in evaluated}
+        verdicts = {k: v for k, v in prior_verdicts.items() if eid_to_key[k] not in evaluated}
+        for extraction in extractions.values():
+            checks.update(extraction.checks)
+            verdicts.update(extraction.audit["correctionVerdicts"])
+        metrics_value["correctionChecks"] = checks
+        metrics_value["correctionVerdicts"] = verdicts
+        result["extractions"] = [{"scope": scope, **e.audit} for (scope, _), e in extractions.items()]
+        summary["confirmedCorrections"] = sum(checks.values())
+        summary["uncheckedCorrectionCandidates"] = len(candidates - checks.keys())
     if dry_run:
         if planned.content is not None:
             preview = run_root.joinpath("notes", *relative.split("/"))
@@ -497,17 +665,33 @@ def _build_day(config: AppConfig, day: date, items: list[DiaryItem], now: dateti
         metrics = run_root / "metrics" / f"{day.isoformat()}.json"
         atomic_write_json(metrics, metrics_value)
     else:
-        planned = _write(path, planned, plan)
         if planned.action in {"create", "rebuild", "append"} and planned.content is not None and planned.identity:
+            covered = (set(note_state.notes.get(relative, {}).get("coveredSessions", []))
+                       if planned.action == "append" else set())
+            if generation:
+                covered.update(appended_sessions if planned.action == "append"
+                               else (item.session_id for item in items))
             note_state.notes[relative] = {
                 "date": day.isoformat(), "mode": "built" if planned.action in {"create", "rebuild"} else "appended",
                 "sha256": _sha256(planned.content), "noteId": planned.identity.note_id,
                 "created": planned.identity.created, "updated": planned.identity.updated,
-                "sessions": [item.session_id for item in items], "writtenAt": now.isoformat(timespec="seconds"),
+                "coveredSessions": sorted(covered), "sessions": [item.session_id for item in items],
+                "writtenAt": now.isoformat(timespec="seconds"),
             }
             note_state.save()
+        elif generation and planned.action == "unchanged":
+            record = note_state.notes[relative]
+            sessions = sorted({item.session_id for item in items})
+            if sessions != record.get("coveredSessions"):
+                record["coveredSessions"] = sessions
+                note_state.save()
         metrics = config.processes.data_root / "ai-dailies" / "metrics" / f"{day:%Y}" / f"{day.isoformat()}.json"
-        if incomplete and metrics.is_file():
+        if planned.action == "error":
+            if metrics.is_file():
+                result["metricsKept"] = f"not replaced after error: {planned.reason}"
+            metrics = run_root / "metrics" / f"{day.isoformat()}.json"
+            atomic_write_json(metrics, metrics_value)
+        elif incomplete and metrics.is_file():
             result["metricsKept"] = f"not replaced while {incomplete}"
         else:
             atomic_write_json(metrics, metrics_value)
@@ -519,7 +703,12 @@ def _build_day(config: AppConfig, day: date, items: list[DiaryItem], now: dateti
         result["note"] = planned.action
     if planned.reason:
         result["reason"] = planned.reason
-    return result
+    if planned.action == "append" and omitted_additions:
+        result["omittedAdditions"] = omitted_additions
+        note_reason = f"{omitted_additions} additional themes did not fit max_output_chars"
+        result["reason"] = f"{result['reason']}; {note_reason}" if result.get("reason") else note_reason
+    content = planned.content or planned.seen or b""
+    return result, content.decode("utf-8-sig", errors="replace") if generation else ""
 
 
 def _replace_if_unchanged(path: Path, content: bytes, seen: bytes | None) -> str:

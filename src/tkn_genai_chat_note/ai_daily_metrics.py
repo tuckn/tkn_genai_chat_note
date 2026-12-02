@@ -67,10 +67,22 @@ def _key(text: str) -> str:
     return " ".join(text.replace('"', " ").replace("'", " ").split()).casefold()
 
 
-def _broad(event: dict[str, Any]) -> str | None:
+def lookup_failure(event: dict[str, Any]) -> str | None:
+    if event["category"] in LOOKUP and event["succeeded"] is False and event["failureKind"] != "rejected":
+        return str(event["failureKind"])
+    return None
+
+
+def read_target(event: dict[str, Any], context: DigestContext) -> str:
+    if event["category"] == "read" and event["succeeded"] is not False:
+        return context.paths.text(_first_target(event))
+    return ""
+
+
+def broad_reason(event: dict[str, Any]) -> str | None:
     """A listing or search that returned a very large result or has no depth limit (reading a large
     file is not a scan)."""
-    if event["category"] == "read":
+    if event["category"] not in {"search", "list"}:
         return None
     if (event.get("outputChars") or 0) >= BROAD_OUTPUT_CHARS:
         return "large-output"
@@ -151,14 +163,12 @@ def day_metrics(conversation: Conversation, day: str, context: DigestContext) ->
     requests = [r for r in session["userRequests"] if r.get("localDate") == day]
     first_request = session["userRequests"][0]["line"] if session["userRequests"] else None
     lookups = [e for e in events if e["category"] in LOOKUP]
-    failures = Counter(str(e["failureKind"]) for e in lookups
-                       if e["succeeded"] is False and e["failureKind"] != "rejected")
+    failures = Counter(kind for e in lookups if (kind := lookup_failure(e)))
     searches = Counter(_key(f"{e['tool']} {' '.join(e.get('targets') or [])}")
                        for e in lookups if e["category"] == "search")
-    reads = Counter(context.paths.text(_first_target(e)) for e in lookups
-                    if e["category"] == "read" and e["succeeded"] is not False and _first_target(e))
+    reads = Counter(target for e in lookups if (target := read_target(e, context)))
     broad = [{"evidenceId": e["evidenceId"], "reason": reason, "target": _first_target(e)[:TARGET_CHARS]}
-             for e in lookups if (reason := _broad(e))]
+             for e in lookups if (reason := broad_reason(e))]
     # The messages of that date, and tool executions that ran before or after them.
     values = [*session.get("dayRanges", {}).get(day, []), *(e["timestamp"] for e in events)]
     times = sorted(local for local in (context.local(value) for value in values if value)

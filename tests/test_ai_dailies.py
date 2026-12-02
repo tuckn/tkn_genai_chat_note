@@ -98,7 +98,8 @@ def configure(root: Path) -> tuple[Path, Path]:
         "chat_sources": {"claude": {"app": "claude-code", "source_id": "pc", "root": str(root / "claude")}},
         "cache_root": str(root / "work" / "cache"),
         "utc_offset_minutes": 540,
-        "processes": {"data_root": str(root / "work" / "data"), "state_root": str(root / "work" / "state")},
+        "processes": {"ai_dailies": {"use_ai": False},
+                      "data_root": str(root / "work" / "data"), "state_root": str(root / "work" / "state")},
         "vault": {"root": str(vault_root), "actions": {"dir": "notes/actions"}},
     }), encoding="utf-8")
     return path, vault_root

@@ -126,6 +126,26 @@ def _turn(kind: str, content: Any, session: str, when: str, uuid: str) -> dict[s
             "turnOrigin": "human", "message": {"role": kind, "content": content}}
 
 
+def test_failed_lookup_keeps_one_redacted_diagnostic_line() -> None:
+    sid = "11111111-1111-4111-8111-111111111111"
+    when = "2026-11-01T00:00:00Z"
+    secret = "sk-" + "x" * 32
+    content = "Exit code: 1\nCannot find path README.md   token=" + secret + " " + "x" * 180 + "\nunrelated output"
+    rows = [
+        _turn("assistant", [{"type": "tool_use", "id": "r", "name": "Read", "input": {"file_path": "README.md"}}],
+              sid, when, "a1"),
+        _turn("user", [{"type": "tool_result", "tool_use_id": "r", "is_error": True, "content": content}],
+              sid, when, "u1"),
+    ]
+    failed = _claude_digest(rows, sid)["toolEvents"][0]
+    assert failed["failureKind"] == "not-found"
+    assert failed["errorSummary"].startswith("Cannot find path README.md [REDACTED]")
+    assert len(failed["errorSummary"]) <= 160
+    assert all(s not in failed["errorSummary"] for s in (secret, "\n", "Exit code", "unrelated output"))
+    rows[1]["message"]["content"][0]["is_error"] = False
+    assert "errorSummary" not in _claude_digest(rows, sid)["toolEvents"][0]
+
+
 def test_records_copied_from_another_session_are_left_to_that_session() -> None:
     parent, fork = "11111111-1111-4111-8111-111111111111", "99999999-9999-4999-8999-999999999999"
     session = _claude_digest([

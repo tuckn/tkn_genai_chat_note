@@ -100,6 +100,18 @@ class ActionsLinkSettings(BaseModel):
     lookback_days: int = Field(default=14, ge=1, le=366)
 
 
+class AiDailiesProcessSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    genai_profile: str | None = Field(default=None, min_length=1)
+    language: Literal["ja"] = "ja"
+    use_ai: bool = True
+    cache: bool = True
+    max_input_chars: int = Field(default=60000, ge=1)
+    max_context_chars: int = Field(default=3000, ge=0, le=3000)
+    max_output_chars: int = Field(default=2000, ge=1, le=2000)
+
+
 class ProcessSettings(BaseModel):
     """Work folders of the note processes; independent of the per-source review stores."""
 
@@ -107,6 +119,7 @@ class ProcessSettings(BaseModel):
 
     data_root: Path = Field(default_factory=lambda: default_app_root() / "processes" / "data")
     state_root: Path = Field(default_factory=lambda: default_app_root() / "processes" / "state")
+    ai_dailies: AiDailiesProcessSettings = Field(default_factory=AiDailiesProcessSettings)
     actions: ActionsLinkSettings = Field(default_factory=ActionsLinkSettings)
 
 
@@ -145,7 +158,9 @@ class ActionSections(BaseModel):
     # record lines from Notes to a new Log section on 2026-11-13; earlier Actions keep them in Notes.
     notes: str = r"^#{2,6}\s+(?:\d+\.\s*)?(?:Notes|Log)\b"
 
-    @field_validator("notes")
+    goal: str = r"^#{2,6}\s+(?:\d+\.\s*)?Goal\b"
+
+    @field_validator("notes", "goal")
     @classmethod
     def compiles(cls, value: str) -> str:
         re.compile(value)
@@ -254,12 +269,38 @@ class AiDailySettings(DatedNoteLocation):
     schema_version: str = Field(default="1.0.0", pattern=r"^\d+\.\d+\.\d+$")
 
 
+class AiDreamsLocation(BaseModel):
+    """Read-only weekly note location, named by ISO year and week."""
+
+    model_config = ConfigDict(extra="forbid")
+    dir: str = "ai-dreams/{isoyear}"
+    filename: str = "{isoyear}-W{isoweek:02d} AI.md"
+    type: str = "aiDream"
+
+    @model_validator(mode="after")
+    def weekly_path(self) -> Self:
+        for value, folder in ((self.dir, True), (self.filename, False)):
+            for _, key, spec, conversion in Formatter().parse(value):
+                if key is not None and (key not in {"isoyear", "isoweek"} or conversion
+                                        or spec not in {"", "d", "02d", "04d"}):
+                    raise ValueError("use ISO year/week fields in vault.ai_dreams")
+            name = value.format(isoyear=2026, isoweek=1)
+            if "\\" in name or name.startswith("/") or "{" in name or "}" in name:
+                raise ValueError("use a relative weekly note path with forward slashes")
+            _date_template(name, folder=folder)
+        keys = {k for _, k, _, _ in Formatter().parse(f"{self.dir}/{self.filename}")}
+        if not {"isoyear", "isoweek"} <= keys:
+            raise ValueError("weekly note paths must include isoyear and isoweek")
+        return self
+
+
 class VaultSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     root: Path | None = None
     actions: ActionSettings = Field(default_factory=ActionSettings)
     dailies: DailySettings = Field(default_factory=DailySettings)
+    ai_dreams: AiDreamsLocation | None = None
     ai_dailies: AiDailySettings = Field(default_factory=AiDailySettings)
 
     @property

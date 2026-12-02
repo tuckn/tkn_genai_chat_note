@@ -171,11 +171,16 @@ def test_digests_are_a_cache_rebuilt_when_content_or_settings_change(tmp_path: P
     assert len(files) == 7 and {p.parent.name for p in files} == {"pc-claude", "pc-codex"}
     assert not (tmp_path / "work" / "data" / "digests").exists()
     digest = json.loads(files[0].read_text(encoding="utf-8"))
-    assert digest["schemaVersion"] == "2.2.0" and set(digest["file"]) == {
+    assert digest["schemaVersion"] == "2.5.0" and set(digest["file"]) == {
         "app", "sourceId", "relativePath", "contentSha256", "lineCount"}
 
     second, _rows = run(path, tmp_path)
     assert second["digests"] == {"cached": 7}
+
+    files[0].write_text(json.dumps({**digest, "schemaVersion": "2.3.0"}), encoding="utf-8")
+    upgraded, _rows = run(path, tmp_path)
+    assert upgraded["digests"] == {"built": 1, "cached": 6}
+    assert json.loads(files[0].read_text(encoding="utf-8"))["schemaVersion"] == "2.5.0"
 
     transcript = app / "projects" / "C--work" / f"{S2}.jsonl"
     transcript.write_bytes(transcript.read_bytes() + lines(

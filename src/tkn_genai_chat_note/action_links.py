@@ -110,7 +110,7 @@ def files_since(config: AppConfig, start: date) -> datetime:
     return datetime.combine(start - timedelta(days=1), time(), zone)
 
 
-def check_work_roots(config: AppConfig, paths: PathText) -> None:
+def check_work_roots(config: AppConfig, paths: PathText, *, extra: tuple[tuple[str, Path], ...] = ()) -> None:
     """Refuse work folders that overlap a folder this command only reads (an application's folder, an
     archive or the Vault), as written and as the file system resolves them (`..`, junctions and
     symbolic links of the existing part of a path)."""
@@ -124,7 +124,7 @@ def check_work_roots(config: AppConfig, paths: PathText) -> None:
     work = [("processes.data_root", config.processes.data_root), ("processes.state_root", config.processes.state_root)]
     if config.digests.cache:
         work.append(("the digest cache (cache_root/digests)", digest_cache_root(config.cache_root)))
-    for kind, root in work:
+    for kind, root in [*work, *extra]:
         for folder in protected:
             for left, right in ((str(root), str(folder)), (str(root.resolve()), str(folder.resolve()))):
                 if paths.is_within(left, right) or paths.is_within(right, left):

@@ -28,12 +28,18 @@ from . import __version__
 from .chat_sources import LogFile, OpenSource, SourceReadError
 from .path_text import PathText, last_folder_name
 from .runtime import PipelineError, atomic_write_json
+from .safety import redact
 
-DIGEST_SCHEMA_VERSION = "2.2.0"
+DIGEST_SCHEMA_VERSION = "2.5.0"
 CACHE_FOLDER = "digests"
 REQUEST_CHARS = 4000
 FINAL_ANSWER_CHARS = 1000
 TARGET_CHARS = 300
+ERROR_PREVIEW_CHARS = 160
+EXECUTION_METADATA = re.compile(
+    r"^(?:(?:chunk id|exit code|wall time|original token count|output|final output):|process exited with code \d+$)",
+    re.IGNORECASE,
+)
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 # Claude Code user turns that the application wrote (command output, notifications, interruptions).
 GENERATED_USER_TEXT = re.compile(
@@ -188,6 +194,18 @@ def failure_kind(event: ToolEvent) -> str | None:
         return None
     text = event.error_preview.casefold()
     return next((kind for kind, markers in FAILURE_KINDS if any(marker in text for marker in markers)), "other")
+
+
+def _error_summary(event: ToolEvent, kind: str) -> str:
+    # A result can contain an entire command transcript. Keep one diagnostic line, after
+    # masking credentials so truncating a long token cannot leave a recognizable prefix.
+    safe = redact(event.error_preview)
+    lines = [" ".join(line.split()) for line in safe.splitlines() if line.strip()]
+    markers = next((markers for name, markers in FAILURE_KINDS if name == kind), ("error", "failed", "exception"))
+    diagnostic = next((line for line in lines if any(m in line.casefold() for m in markers)), "")
+    if not diagnostic:
+        diagnostic = next((line for line in lines if not EXECUTION_METADATA.match(line)), "")
+    return (diagnostic or next(iter(lines), ""))[:ERROR_PREVIEW_CHARS]
 
 
 def _targets(event: ToolEvent) -> list[str]:
@@ -361,7 +379,9 @@ def build_digest(log: LogFile, data: bytes, content_sha256: str, context: Digest
         return {**base, "session": None}
     session, copied = _own_records(session, log.app)
     app, source_id, session_id = log.app, log.source_id, session.session_id
-    cwd = context.paths.folder(session.cwd) if session.cwd else ""
+    # A tool-only subprocess can record its folder on each call without a primary message.
+    folder = session.cwd or next((event.cwd for event in session.tool_events if event.cwd), "")
+    cwd = context.paths.folder(folder)
 
     def evidence(line: int) -> str:
         return evidence_id(app, source_id, session_id, content_sha256, line)
@@ -378,6 +398,24 @@ def build_digest(log: LogFile, data: bytes, content_sha256: str, context: Digest
             finals.append({"evidenceId": evidence(last.line_number), "line": last.line_number,
                            "timestamp": last.timestamp, "text": last.text[:FINAL_ANSWER_CHARS],
                            "truncated": len(last.text) > FINAL_ANSWER_CHARS, "requestLine": line})
+    # Turns may span midnight. A tool-free assistant day (including a noninteractive
+    # transcript with no user turn) still needs a dated line the diary can cite.
+    final_lines = {answer["line"] for answer in finals}
+    daily_answers = {}
+    last_undated = None
+    for message in session.messages:
+        if message.role == "assistant" and message.text.strip():
+            local = context.local(message.timestamp)
+            if local:
+                daily_answers[local.date()] = message
+            else:
+                last_undated = message
+    extra_answers = list(daily_answers.values())
+    if last_undated is not None and last_undated.line_number not in final_lines:
+        extra_answers.append(last_undated)
+    day_finals = [{"evidenceId": evidence(m.line_number), "line": m.line_number, "timestamp": m.timestamp,
+                   "text": m.text[:FINAL_ANSWER_CHARS]} for m in extra_answers
+                  if m.line_number not in final_lines]
     finder = _VaultFinder(context)
     tool_events: list[dict[str, Any]] = []
     touches: dict[tuple[str, str], dict[str, Any]] = {}
@@ -393,8 +431,11 @@ def build_digest(log: LogFile, data: bytes, content_sha256: str, context: Digest
             "evidenceId": evidence(event.line_number), "line": event.line_number, "timestamp": event.timestamp,
             "tool": event.name, "category": category, "origin": event.origin, "targets": targets,
             "succeeded": succeeded, "failureKind": failure_kind(event), "outputChars": event.output_chars,
-            "hasResult": event.result_line_number is not None, "sidechain": event.is_sidechain,
+            "hasResult": event.result_line_number is not None, "resultLine": event.result_line_number,
+            "sidechain": event.is_sidechain,
         }
+        if succeeded is False and item["failureKind"]:
+            item["errorSummary"] = _error_summary(event, item["failureKind"])
         tool_events.append(item)
         if succeeded is False and category in {"read", "edit"}:
             continue
@@ -461,6 +502,7 @@ def build_digest(log: LogFile, data: bytes, content_sha256: str, context: Digest
             "userRequests": user_requests,
             "excludedUserMessages": dict(sorted(excluded.items())),
             "assistantFinals": finals,
+            "assistantDayFinals": day_finals,
             "toolEvents": tool_events,
             "toolsWithoutResult": sum(1 for e in tool_events if not e["hasResult"]),
             "vaultTouches": sorted(touches.values(), key=lambda t: (t["path"], t["access"])),

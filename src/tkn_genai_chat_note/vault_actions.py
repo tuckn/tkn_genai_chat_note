@@ -22,6 +22,8 @@ from .process_settings import VaultSettings
 from .runtime import PipelineError
 
 HEADING = re.compile(r"^(#{1,6})\s+")
+DATE_HEADING = re.compile(r"^(#{1,6})\s+(\d{4}-\d{2}-\d{2})(?:\b|[:：]|\s|$)")
+INLINE_DATE = re.compile(r"^\s*[-*]\s+(\d{4}-\d{2}-\d{2})(?:\b|[:：]|\s|$)")
 
 
 @dataclass
@@ -44,8 +46,21 @@ class ActionNote:
     record_count: int = 0
     issues: list[str] = field(default_factory=list)
 
+    goal_lines: list[str] = field(default_factory=list)
+    recent_notes: list[str] = field(default_factory=list)
+    dated_notes: list[tuple[date | None, str]] = field(default_factory=list)
+
     def key(self) -> str:
         return normalize_name(self.relative_path)
+
+    def notes_as_of(self, as_of: date | None, limit: int = 5) -> list[str]:
+        if not self.dated_notes:
+            return self.recent_notes[-limit:]
+        selected = [
+            text for entry_date, text in self.dated_notes
+            if as_of is None or entry_date is None or entry_date <= as_of
+        ]
+        return selected[-limit:]
 
 
 def normalize_name(value: str) -> str:
@@ -115,6 +130,69 @@ def notes_lines(body: str, heading: re.Pattern[str]) -> list[str]:
     return result
 
 
+def _parse_iso_date(value: str | None) -> date | None:
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _dated_notes(body: str, heading: re.Pattern[str], record: re.Pattern[str]) -> list[tuple[date | None, str]]:
+    """Collect non-empty lines from Notes/Log sections with the date from their subheading or prefix."""
+    result: list[tuple[date | None, str]] = []
+    level: int | None = None
+    current_date: date | None = None
+    date_level: int | None = None
+    last_inline_date: date | None = None
+    for line in body.splitlines():
+        match = HEADING.match(line)
+        if level is not None and match and len(match.group(1)) <= level:
+            level = None
+            current_date = None
+            date_level = None
+            last_inline_date = None
+        if level is None:
+            if match and heading.search(line):
+                level = len(match.group(1))
+                current_date = None
+                date_level = None
+                last_inline_date = None
+            continue
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if match:
+            last_inline_date = None
+            sub_level = len(match.group(1))
+            dm = DATE_HEADING.match(line)
+            parsed = _parse_iso_date(dm.group(2)) if dm else None
+            if parsed is not None:
+                current_date = parsed
+                date_level = sub_level
+            elif date_level is not None and sub_level <= date_level:
+                current_date = None
+                date_level = None
+            result.append((current_date, stripped))
+            continue
+        rec = record.match(line)
+        rec_date = _parse_iso_date(rec.group("date")) if rec and "date" in rec.groupdict() else None
+        if rec_date is None:
+            im = INLINE_DATE.match(line)
+            rec_date = _parse_iso_date(im.group(1)) if im else None
+        if rec_date is not None:
+            line_date: date | None = rec_date
+            last_inline_date = rec_date
+        elif line[:1].isspace() and last_inline_date is not None:
+            line_date = last_inline_date
+        else:
+            last_inline_date = None
+            line_date = current_date
+        result.append((line_date, stripped))
+    return result
+
+
 def cited_sessions(lines: list[str], record: re.Pattern[str], same: list[str]) -> tuple[set[str], int]:
     """Session IDs cited as evidence by record lines; `同上` (configurable) repeats the previous evidence."""
     found: set[str] = set()
@@ -144,6 +222,7 @@ def load_actions(vault: VaultSettings, paths: PathText, utc_offset_minutes: int)
     settings = vault.actions
     keys = settings.frontmatter
     heading = re.compile(settings.sections.notes)
+    goal = re.compile(settings.sections.goal)
     record = re.compile(settings.record_line)
     in_progress = {value.casefold() for value in settings.statuses.in_progress}
     closed = {value.casefold() for value in settings.statuses.closed}
@@ -168,7 +247,9 @@ def load_actions(vault: VaultSettings, paths: PathText, utc_offset_minutes: int)
             status = str(value(keys.status) or "").strip()
             stem = path.stem
             relative = path.relative_to(vault.root).as_posix()
-            session_ids, count = cited_sessions(notes_lines(body, heading), record, settings.same_evidence)
+            lines = notes_lines(body, heading)
+            dated = _dated_notes(body, heading, record)
+            session_ids, count = cited_sessions(lines, record, settings.same_evidence)
             note = ActionNote(
                 path=path,
                 relative_path=relative,
@@ -186,6 +267,9 @@ def load_actions(vault: VaultSettings, paths: PathText, utc_offset_minutes: int)
                 completed=_local_date(value(keys.completed), utc_offset_minutes),
                 notes_session_ids=session_ids,
                 record_count=count,
+                goal_lines=[line.strip() for line in notes_lines(body, goal) if line.strip()][:3],
+                recent_notes=[text for _, text in dated][-5:],
+                dated_notes=dated,
             )
             if problem:
                 note.issues.append(problem)

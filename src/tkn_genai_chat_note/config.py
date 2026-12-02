@@ -31,8 +31,8 @@ from .runtime import (
     atomic_write_text,
 )
 
-CONFIG_SCHEMA_VERSION: Literal["12.1.0"] = "12.1.0"
-_CONFIG_SCHEMA_VERSION_PARTS = (12, 1, 0)
+CONFIG_SCHEMA_VERSION: Literal["12.2.0"] = "12.2.0"
+_CONFIG_SCHEMA_VERSION_PARTS = (12, 2, 0)
 _CONFIG_SCHEMA_VERSION_PATTERN = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 APP_DIRECTORY_NAME = "genai_chat_note"
 CONFIG_EXAMPLE_RESOURCE = "resources/config.example.yaml"
@@ -126,7 +126,7 @@ class AppConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: Literal["12.1.0"] = CONFIG_SCHEMA_VERSION
+    schema_version: Literal["12.2.0"] = CONFIG_SCHEMA_VERSION
     sources: dict[SourceId, CodexSourceConfig] = Field(default_factory=lambda: {DEFAULT_SOURCE_ID: CodexSourceConfig()})
     cache_root: Path = Field(default_factory=default_user_cache_root)
     report_path: Path = Field(default_factory=lambda: default_app_root() / "reports")
@@ -175,6 +175,9 @@ class AppConfig(BaseModel):
         if self.generation.genai_profile not in self.genai_profiles:
             raise ValueError(f"generation.genai_profile {self.generation.genai_profile!r} "
                              "must name an entry under genai_profiles")
+        daily_profile = self.processes.ai_dailies.genai_profile
+        if daily_profile is not None and daily_profile not in self.genai_profiles:
+            raise ValueError(f"unknown processes.ai_dailies.genai_profile: {daily_profile!r}")
         for name, scenario in self.usage_report.price_scenarios.items():
             if not isinstance(scenario, GenAIPriceScenario):
                 continue
@@ -565,6 +568,7 @@ def _apply_runtime_overrides(
     *,
     working: Path,
     sources: dict[str, str],
+    ai_dailies: bool,
 ) -> None:
     if "schema_version" in overrides:
         raise PipelineError("schema_version is configuration-source metadata and cannot be a CLI override")
@@ -583,7 +587,8 @@ def _apply_runtime_overrides(
     provider = options.get("provider")
     if requested is not None and provider is not None:
         raise PipelineError("use either --profile or --provider, not both")
-    name = str(requested or generation.get("genai_profile", "codex-default"))
+    daily = merged["processes"]["ai_dailies"] if ai_dailies else {}
+    name = str(requested or daily.get("genai_profile") or generation.get("genai_profile", "codex-default"))
     if provider is not None:
         if provider not in PROVIDER_NAMES:
             raise PipelineError(f"unsupported inference provider: {provider}")
@@ -612,6 +617,9 @@ def _apply_runtime_overrides(
     if not isinstance(settings, dict):
         raise PipelineError(f"genai_profiles.{name} must be a YAML mapping")
     if requested is not None or provider is not None:
+        if ai_dailies:
+            daily["genai_profile"] = name
+            sources["processes.ai_dailies.genai_profile"] = "CLI option"
         generation["genai_profile"] = name
         sources["generation.genai_profile"] = "CLI option"
     for field, value in (("model", options.get("model")), ("reasoning_effort", options.get("reasoning_effort"))):
@@ -639,6 +647,7 @@ def resolve_app_config(
     explicit_path: Path | None = None,
     cwd: Path | None = None,
     overrides: dict[str, Any] | None = None,
+    ai_dailies: bool = False,
 ) -> ConfigResolution:
     """Load defaults, global, project, explicit, then CLI overrides."""
 
@@ -692,6 +701,7 @@ def resolve_app_config(
         overrides or {},
         working=working,
         sources=sources,
+        ai_dailies=ai_dailies,
     )
     try:
         config = AppConfig.model_validate(merged)
@@ -717,6 +727,7 @@ def load_app_config(
     explicit_path: Path | None = None,
     cwd: Path | None = None,
     overrides: dict[str, Any] | None = None,
+    ai_dailies: bool = False,
 ) -> AppConfig:
     """Load and return the effective application configuration."""
 
@@ -724,6 +735,7 @@ def load_app_config(
         explicit_path=explicit_path,
         cwd=cwd,
         overrides=overrides,
+        ai_dailies=ai_dailies,
     ).config
 
 

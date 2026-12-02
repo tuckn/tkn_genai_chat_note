@@ -118,7 +118,7 @@ def update_usage(record: dict[str, Any], value: GenerationRecord) -> None:
 
 def invoke_structured(
     config: InferenceConfig, prompt: str, schema: dict[str, Any], *, cwd: Path, timeout: int,
-    usage_observer: Observer | None = None,
+    usage_observer: Observer | None = None, schema_name: str = "review_note",
 ) -> dict[str, Any]:
     """One structured call; Bridge owns temporary directories, parsing and validation."""
     profile = bridge_profile(config)
@@ -128,7 +128,7 @@ def invoke_structured(
         usage_observer({"type": "usage-start", **record})
     try:
         with Runtime(profile, profile_name=getattr(config, "inference_options", {}).get("genai_profile")) as runtime:
-            request = GenerationRequest(prompt=prompt, output_schema=schema, schema_name="review_note")
+            request = GenerationRequest(prompt=prompt, output_schema=schema, schema_name=schema_name)
             result = runtime.generate(request)
         update_usage(record, result.record)
         record["status"] = "received"

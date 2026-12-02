@@ -154,7 +154,7 @@ def build_parser() -> argparse.ArgumentParser:
     link.add_argument("--dry-run", action="store_true", help="Required in this version: report only")
     link.add_argument("--days", type=int, help="Days back from --as-of (default: processes.actions.lookback_days)")
     link.add_argument("--as-of", type=date.fromisoformat, help="Last local date of the window (default: today)")
-    ai_dailies = commands.add_parser("ai-dailies", help="Write the AI's diary of a day (stage 2a: no generative AI)")
+    ai_dailies = commands.add_parser("ai-dailies", help="Write the AI's diary of a day (source-cited AI extraction)")
     ai_dailies_sub = ai_dailies.add_subparsers(dest="ai_dailies_command", required=True)
     ai_build = ai_dailies_sub.add_parser(
         "build",
@@ -163,9 +163,11 @@ def build_parser() -> argparse.ArgumentParser:
                     "one diary note per local date below vault.ai_dailies: the day's conversations with their linked "
                     "Actions and the counts of lookups, failures, repeats and Action rules. Counts go to "
                     "processes.data_root/ai-dailies/metrics. A note the person changed is never rebuilt; new "
-                    "conversations are appended instead. No generative AI is called. With --dry-run nothing is "
-                    "written outside processes.state_root (previews and a report) and the digest cache.",
+                    "conversations are appended. --no-ai selects the mechanical diary. With --dry-run, previews "
+                    "and reports go to processes.state_root and generation may use the cache.",
     )
+    ai_build.add_argument("--no-ai", action="store_true", help="Build the stage 2a diary without inference")
+    ai_build.add_argument("--no-cache", action="store_true", help="Ignore the diary generation cache")
     ai_build.add_argument("--dry-run", action="store_true",
                           help="Write previews below processes.state_root; leave the Vault and the metrics alone")
     ai_build.add_argument("--date", type=date.fromisoformat,
@@ -328,7 +330,8 @@ def _run(args: argparse.Namespace, pending: list[dict[str, Any]], targets: dict[
 
     from .pipeline import pipeline_status, run_pipeline, run_scheduled
 
-    config = load_app_config(explicit_path=args.config, overrides=_overrides(args))
+    config = load_app_config(explicit_path=args.config, overrides=_overrides(args),
+                             ai_dailies=args.command == "ai-dailies")
     targets["sources"] = {
         name: {"sourceRoot": str(config.for_source(name).codex_home),
                **{kind + "Root": str(path) for kind, path in config.source_storage_paths(name).items()}}
@@ -387,15 +390,16 @@ def _run(args: argparse.Namespace, pending: list[dict[str, Any]], targets: dict[
     if args.command == "ai-dailies":
         from .ai_dailies import build_ai_dailies
 
-        LOGGER.info("Writing the AI's diary%s (no generative AI)", " preview" if args.dry_run else "")
-        result = build_ai_dailies(config, dry_run=args.dry_run, end=args.date, days=args.days)
+        LOGGER.info("Writing the AI's diary%s", " preview" if args.dry_run else "")
+        result = build_ai_dailies(config, dry_run=args.dry_run, end=args.date, days=args.days,
+                                  no_ai=args.no_ai, no_cache=args.no_cache)
         save(result)
         counts = ", ".join(f"{name} {count}" for name, count in sorted(result["notes"].items()))
         for day in result["days"]:
             LOGGER.info("%s: %s (%s conversations)%s", day["date"], day["note"], day["conversations"],
                         f"; {day['reason']}" if day.get("reason") else "")
         if not result["complete"]:
-            LOGGER.warning("ai-dailies build: %s; deferred notes are written by the next run. Exit code: 2", counts)
+            LOGGER.warning("ai-dailies build: %s; see the per-day status in the report. Exit code: 2", counts)
             return 2
         log_success(LOGGER, "ai-dailies build: %s", counts)
         LOGGER.info("Report: %s", result["reportPath"])

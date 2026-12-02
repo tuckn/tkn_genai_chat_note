@@ -3,7 +3,7 @@
 `tkn-genai-chat-note` は、Codex・Claude Codeの会話ログ（各アプリの保存場所、または [tkn-genai-chat-archiver](https://github.com/tuckn/tkn_genai_chat_archiver) のアーカイブ）を読み、作業ノート（Action）や日次のLogなど、**既存のノートへの差分案**を作るCLIです。
 
 > [!NOTE]
-> 役割を作り替えている途中です（[設計案](docs/design/role-redesign_ja.md)）。今はAIの日記の段階2a（生成AIを使わない一覧と数え上げ）までです。Vaultに書くのは `ai-dailies build` が作るAIの日記だけで、既存のノートはまだ変えません。
+> 役割を作り替えている途中です（[設計案](docs/design/role-redesign_ja.md)）。AIの日記は段階2bまで実装しました。Vaultに書くのは `ai-dailies build` が作るAIの日記だけで、既存のノートはまだ変えません。
 
 ## 1. これは何か
 
@@ -19,7 +19,7 @@
 | --- | --- | --- |
 | 0. 準備 | 名前の変更、`scheduled-run` から期間レビューを外す、生成AIの接続を `genai_profiles` に移す、会話の要点、会話とActionの対応づけの試行 | 0.48.0で一部（下の注） |
 | 1. Actionの照合 | 既存のActionの差分案のブロック、下書きのAction | 始める前の準備（読む場所の `mode`、会話の要点のcache、根拠ID）だけ0.50.0で実装 |
-| 2. AIの日記 | AIの側の記録を1日1ファイルで作る | 2a（生成AIなし。会話の一覧と数え上げ）を0.51.0で実装。2b（各節を生成AIで書く）は未実装 |
+| 2. AIの日記 | AIの側の記録を1日1ファイルで作る | 既定は段階2b（根拠を検証して5節に抽出）。`--no-ai` で段階2aの会話一覧と数え上げ |
 | 3. dreams | AIの日記の1週間分を振り返り、残すべき学びの候補を出す | 未実装 |
 | 4. 片付け | 期間レビュー・Raw取得・旧profileを外す | 未実装 |
 
@@ -71,7 +71,7 @@ tkn-genai-chat-note config init
 設定ファイルは `~/.tkn/genai_chat_note/config.yaml` です。優先順位は、既定値 → ユーザー設定 → 作業ディレクトリの `.tkn/config.yaml` → `--config` → CLIオプションです。`config init` は編集済みのファイルを守り、`--force` を付けたときだけバックアップして置き換えます。
 
 ```yaml
-schema_version: "12.1.0"
+schema_version: "12.2.0"
 sources:
   my-pc:
     enabled: true
@@ -214,7 +214,13 @@ tkn-genai-chat-note ai-dailies build --date 2026-11-06 --days 7
 
 `chat_sources` の会話から、生成AIの作業をAIの側から記録する日記（AIの日記）を、現地の日付ごとに1つ、`vault.ai_dailies` に作ります。既定は前日の1日分です。`--date` は最後の日、`--days` はそこから遡る日数です。主な読み手はAI（次の作業をするAIと、週の振り返り）で、本人のDailyとは分けます。
 
-段階2aでは生成AIを使わず、次だけを書きます。「うまくいったこと」「本人から学んだこと」「持ち越し」の節は空にします（段階2bで生成AIが書きます）。
+既定では、設定した生成AIに当日の会話を渡し、作業中のつまずき、訂正・拒否、本人の判断基準、持ち越しを抽出します。レビューなどのサブ呼び出しは、作業フォルダ・対応Action・時間帯から親作業にまとめます。日記は固定5節・本文2,000文字以内です。各項目には当日会話の根拠を付け、本人の引用は元の発言と照合します。
+
+`--days` は古い日から進み、前日分の持ち越しと未解決のつまずきを翌日の参考にします。`vault.ai_dreams` を設定すると、当日までの最新週の「残すべき学びの候補」の小見出しも使います。対応Actionを含め、参考情報は合計3,000文字までです。
+
+接続先は `processes.ai_dailies.genai_profile`、省略時は `generation.genai_profile` です。`--profile`・`--model`・`--reasoning-effort` でその実行だけ変更できます。`--dry-run` も同じモデルを呼び出します。`--no-cache` は日記の生成キャッシュを無効にします。
+
+`--no-ai` または `processes.ai_dailies.use_ai: false` を指定すると、段階2aの一覧と数え上げを作ります。
 
 - 今日やったこと：その日の会話ごとに、時刻・アプリ・タイトル・作業フォルダ・本人の発言の数・対応づいたAction（[3.1節](#31-会話とactionを対応づける試行)の手がかりA〜D）・根拠（`<アプリ名> <セッションID>`）。手がかりDと「続き」は、その会話の日付の時点のActionから選びます。その会話より後に作られ、着手もされていない（`created` と `started` の早い方が会話の日より後の）Actionは選ばず、今は終了していても、`completed` が会話の日以後のActionは、その日は進行中だったとして選びます（`actions link` は今の状態で選びます）。
 - うまくいかなかったこと：数え上げ。読む・探す・一覧の回数、読み込みの失敗（種類ごと）、同じ検索の繰り返し、3回以上読んだファイル、広すぎる走査（深さを限らない一覧・検索、とても大きな結果）、本人の拒否、本人の訂正らしい発言（語句で拾った候補）、Actionの規則（その日に始まり作業をした会話のうち、作業の前にActionを読んだ数と、ActionのLog・Notesにその会話を根拠にした行がある数）、数の多い会話（3件まで）。
@@ -231,6 +237,7 @@ tkn-genai-chat-note ai-dailies build --date 2026-11-06 --days 7
 - 同時に1つしか動きません（`processes.state_root/ai-dailies/.lock`）。
 - 数え上げは `processes.data_root/ai-dailies/metrics/<西暦>/<日付>.json` に残します（週の振り返りの入力にします）。各ノートを最後に書いた内容は `processes.state_root/ai-dailies/notes.json` に記録し、作り直すか足すかの判断に使います。
 - `--dry-run` は、Vaultと `processes.data_root` に書かず、下書き（Vaultと同じ相対の場所）と数え上げを `processes.state_root/ai-dailies/<実行ID>/` にだけ書きます。
+- 生成の入力、応答、復元した根拠IDと検証結果は `processes.state_root/ai-dailies/<実行ID>/<日付>/`、呼び出しごとの利用量は `ai-dailies/usage/<実行ID>/` に記録します。日記の生成キャッシュは `<cache_root>/ai-dailies/` です。修復を1回試みても契約を満たせない日は終了コード2となり、理由を `report.json` で確認できます。
 - Claude Codeの会話をforkや再開すると、前の会話の記録が新しい会話のファイルに写ります。写された記録（前の会話のセッションIDを持つ行）は、前の会話の分として数え、新しい会話には数えません（`actions link` も同じです）。
 - タイトルなどに含まれるAPIキーやトークンらしい文字列は伏せます。
 
@@ -288,7 +295,7 @@ tkn-genai-chat-note build-report --no-open
 
 ## 4. 仕様
 
-- `--dry-run` は推論・ネットワーク・出力・cache・state・ロックの作成を行いません。ただし `actions link` と `ai-dailies build` の `--dry-run` は、レポート・下書き（`processes.state_root`）、会話の要点のcache、`ai-dailies build` のロックを書きます。Vaultとアプリの保存場所・アーカイブには書きません。
+- `--dry-run` は推論・ネットワーク・出力・cache・state・ロックの作成を行いません。ただし `actions link` と `ai-dailies build` の `--dry-run` は、レポート・下書き（`processes.state_root`）、会話の要点のcacheを書きます。`ai-dailies build --dry-run` は日記生成の推論・cache・利用量記録・ロックも使います。Vaultとアプリの保存場所・アーカイブには書きません。
 - 成功は終了コード0、失敗・保護で処理できない項目ありは1、引数の誤りや上限による未完了（AIの日記を次の実行に回したときを含む）は2、中断は130です。
 - 期間レビューの `max_calls` と `runtime_minutes` は、sourceごとの1回の実行に適用します。
 

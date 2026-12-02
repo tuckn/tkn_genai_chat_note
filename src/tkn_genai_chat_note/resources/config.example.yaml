@@ -1,4 +1,4 @@
-schema_version: "12.1.0"
+schema_version: "12.2.0"
 # One shared cache base; codex/source_id partitions are automatic.
 cache_root: ~/.cache/genai_chat_note
 
@@ -117,6 +117,14 @@ processes:
   state_root: ~/.tkn/genai_chat_note/processes/state
   actions:
     lookback_days: 14
+  ai_dailies:
+    genai_profile: null  # Inherit generation.genai_profile.
+    language: ja
+    use_ai: true
+    cache: true
+    max_input_chars: 60000
+    max_context_chars: 3000
+    max_output_chars: 2000
 # The Vault's conventions. Only the AI's diary (ai_dailies) is written; other notes are read only.
 vault:
   root: null  # C:/path/to/vault
@@ -148,6 +156,9 @@ vault:
   dailies:  # The person's Daily (one note per date): only linked from the AI's diary, never written.
     dir: dailies/{date:%Y}
     filename: "{date:%Y%m%d}.md"
+  # ai_dreams:  # Optional, read only.
+  #   dir: ai-dreams/{isoyear}
+  #   filename: "{isoyear}-W{isoweek:02d} AI.md"
   ai_dailies:  # The AI's diary, written by `ai-dailies build` (one note per local date).
     dir: ai-dailies/{date:%Y}
     filename: "{date:%Y%m%d} AI.md"
