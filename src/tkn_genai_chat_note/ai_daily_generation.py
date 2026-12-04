@@ -175,8 +175,8 @@ class DailyProfile:
     metadata: str
 
     @classmethod
-    def load(cls, language: str) -> DailyProfile:
-        folder = files("tkn_genai_chat_note").joinpath("profiles", "ai-dailies", language)
+    def load(cls, language: str, process: str = "ai-dailies") -> DailyProfile:
+        folder = files("tkn_genai_chat_note").joinpath("profiles", process, language)
 
         def read(name: str) -> str:
             return folder.joinpath(name).read_text(encoding="utf-8")

@@ -188,7 +188,7 @@ def test_config_file_requires_schema_version(tmp_path: Path) -> None:
         ('"9.0.0"', "does not convert older files"),
         ('"10.0.0"', "does not convert older files"),
         ('"11.1.0"', "does not convert older files"),
-        ('"12.4.0"', "unsupported newer configuration schema_version"),
+        ('"12.5.0"', "unsupported newer configuration schema_version"),
         ('"13.0.0"', "unsupported newer configuration schema_version"),
     ],
 )
@@ -520,9 +520,9 @@ def test_per_agent_ai_dailies_template_and_agent_profiles_validation(tmp_path: P
     assert claude_only.genai_profiles["claude-default"].bridge.cli.executable == "claude-custom"
 
     # Earlier schema 12 minors remain readable.
-    for minor in ("12.0.0", "12.1.0", "12.2.0"):
+    for minor in ("12.0.0", "12.1.0", "12.2.0", "12.3.0"):
         path.write_text(f'schema_version: "{minor}"\n', encoding="utf-8")
-        assert load_app_config(explicit_path=path, cwd=tmp_path).schema_version == "12.3.0"
+        assert load_app_config(explicit_path=path, cwd=tmp_path).schema_version == "12.4.0"
 
     # Reject invalid agent key, unknown profile, or format spec on {agent}.
     write_yaml(path, {"processes": {"ai_dailies": {"agent_profiles": {"unknown-ai": "codex-default"}}}})

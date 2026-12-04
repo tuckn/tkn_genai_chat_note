@@ -182,15 +182,16 @@ def collect_usage(config: AppConfig) -> dict[str, Any]:
             if key in records:
                 raise PipelineError(f"duplicate review usage identity: {path}")
             records[key] = {**record, "evidencePath": str(path)}
-    for path in sorted((config.processes.state_root / "ai-dailies" / "usage").glob("*/*.json")):
-        record = _read(path, inventory)
-        if (record.get("schemaVersion") != 1 or record.get("command") != "ai-dailies build"
-                or not record.get("usageId") or not record.get("runId")):
-            raise PipelineError(f"invalid ai-dailies usage record: {path}")
-        key = f"ai-dailies/{record['usageId']}"
-        if key in records:
-            raise PipelineError(f"duplicate diary usage identity: {path}")
-        records[key] = {**record, "evidencePath": str(path)}
+    for process in ("ai-dailies", "ai-dreams"):
+        for path in sorted((config.processes.state_root / process / "usage").glob("*/*.json")):
+            record = _read(path, inventory)
+            if (record.get("schemaVersion") != 1 or record.get("command") != f"{process} build"
+                    or not record.get("usageId") or not record.get("runId")):
+                raise PipelineError(f"invalid {process} usage record: {path}")
+            key = f"{process}/{record['usageId']}"
+            if key in records:
+                raise PipelineError(f"duplicate diary usage identity: {path}")
+            records[key] = {**record, "evidencePath": str(path)}
     normalized = [_normalize(record, config.usage_report.utc_offset_minutes) for record in records.values()]
     evidence.enrich(normalized)
     normalized.sort(key=lambda record: (record.get("startedAt") or "", record["sourceId"], record["usageId"]))

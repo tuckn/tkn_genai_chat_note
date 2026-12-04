@@ -3,7 +3,7 @@
 `tkn-genai-chat-note` は、Codex・Claude Codeの会話ログ（各アプリの保存場所、または [tkn-genai-chat-archiver](https://github.com/tuckn/tkn_genai_chat_archiver) のアーカイブ）を読み、作業ノート（Action）や日次のLogなど、**既存のノートへの差分案**を作るCLIです。
 
 > [!NOTE]
-> 役割を作り替えている途中です（[設計案](docs/design/role-redesign_ja.md)）。AIの日記は段階2bまで実装しました。Vaultに書くのは `ai-dailies build` が作るAIの日記だけで、既存のノートはまだ変えません。
+> 役割を作り替えている途中です（[設計案](docs/design/role-redesign_ja.md)）。AIの日記と週次の振り返りを生成できます。週次の候補は既存Actionで確認し、採用した項目を次回実行時にタスクへ移せます。
 
 ## 1. これは何か
 
@@ -20,10 +20,10 @@
 | 0. 準備 | 名前の変更、`scheduled-run` から期間レビューを外す、生成AIの接続を `genai_profiles` に移す、会話の要点、会話とActionの対応づけの試行 | 0.48.0で一部（下の注） |
 | 1. Actionの照合 | 既存のActionの差分案のブロック、下書きのAction | 始める前の準備（読む場所の `mode`、会話の要点のcache、根拠ID）だけ0.50.0で実装 |
 | 2. AIの日記 | AIの側の記録を1日1ファイルで作る | 既定は段階2b（根拠を検証して5節に抽出）。`--no-ai` で段階2aの会話一覧と数え上げ |
-| 3. dreams | AIの日記の1週間分を振り返り、残すべき学びの候補を出す | 未実装 |
+| 3. dreams | AIの日記の1週間分を振り返り、残すべき学びの候補を出す | `ai-dreams build` で週次ノートとActionの差分案を生成 |
 | 4. 片付け | 期間レビュー・Raw取得・旧profileを外す | 未実装 |
 
-注：今できるのは、名前の変更、`scheduled-run` の変更、`genai_profiles`、会話の要点、会話とActionの対応づけの試行（`actions link --dry-run`、[3.1節](#31-会話とactionを対応づける試行)）、AIの日記（`ai-dailies build`、[3.2節](#32-aiの日記を作る)）です。既存のノートにはまだ何も書きません。
+注：今できるのは、名前の変更、`scheduled-run` の変更、`genai_profiles`、会話の要点、会話とActionの対応づけの試行（`actions link --dry-run`、[3.1節](#31-会話とactionを対応づける試行)）、AIの日記（`ai-dailies build`、[3.2節](#32-aiの日記を作る)）、週次の振り返り（3.7節）です。
 
 ### 1.2. 前提
 
@@ -71,7 +71,7 @@ tkn-genai-chat-note config init
 設定ファイルは `~/.tkn/genai_chat_note/config.yaml` です。優先順位は、既定値 → ユーザー設定 → 作業ディレクトリの `.tkn/config.yaml` → `--config` → CLIオプションです。`config init` は編集済みのファイルを守り、`--force` を付けたときだけバックアップして置き換えます。
 
 ```yaml
-schema_version: "12.3.0"
+schema_version: "12.4.0"
 sources:
   my-pc:
     enabled: true
@@ -293,9 +293,22 @@ tkn-genai-chat-note build-report --no-open
 
 `build-report` は保存済みの利用量からHTMLとJSONを作ります。生成AIや価格の検索は行いません。取得できないトークン数・費用は不明として扱います。
 
+### 3.7. 週次の振り返りを作る
+
+```console
+tkn-genai-chat-note ai-dreams build --week 2026-W48 --weeks 4 --dry-run
+tkn-genai-chat-note ai-dreams build
+```
+
+週を省略すると、設定のタイムゾーンで直近の終了済みISO週が対象です。複数週は古い順に処理します。各エージェントの日記と統合版をまとめ、前週の仮説を当週の日記で検証して、週ごとに1枚のノートを書きます。日記がない週はスキップします。
+
+差分案は対象Actionの先頭に表示します。指示ファイル・本人ノート向けの候補には `vault.dreams.target_action`、本人ノートの範囲には `vault.dreams.self_notes` を設定します。チェック行を編集してから `[x]` を付けると、その文面がタスク・Log・採否記録・翌週のバトンに反映されます。`[-]` の後ろに理由を書くか、項目を消すと却下になります。`--no-proposals` は判定回収と追記の両方をスキップします。
+
+`--dry-run` のノート、Actionの差分、入力・応答、週別レコード、`report.json` は `processes.state_root/ai-dreams/<run-id>/` にあります。各生成段階の `validation.json` と週別レコードには、単発の観察・裏付けの弱い本人推測・具体性を欠く候補の除外理由も残ります。複数週のプレビューでも前週の結果を引き継ぎます。`--no-raw-drilldown` で原文の追加取得を無効にできます。週次の生成応答はプレビューでも `cache_root/ai-dreams/` に保存して再利用し、`--no-cache` で読み書きの両方を無効にできます。会話の digest キャッシュは読み取り専用です。
+
 ## 4. 仕様
 
-- `--dry-run` は推論・ネットワーク・出力・cache・state・ロックの作成を行いません。ただし `actions link` と `ai-dailies build` の `--dry-run` は、レポート・下書き（`processes.state_root`）、会話の要点のcacheを書きます。`ai-dailies build --dry-run` は日記生成の推論・cache・利用量記録・ロックも使います。Vaultとアプリの保存場所・アーカイブには書きません。
+- `--dry-run` は推論・ネットワーク・出力・cache・state・ロックの作成を行いません。週次の `ai-dreams build --dry-run` は推論を行い、stateにプレビュー・利用量・ロックを保存し、有効なら週次の生成応答をキャッシュします。また `actions link` と `ai-dailies build` の `--dry-run` は、レポート・下書き（`processes.state_root`）、会話の要点のcacheを書きます。`ai-dailies build --dry-run` は日記生成の推論・cache・利用量記録・ロックも使います。Vaultとアプリの保存場所・アーカイブには書きません。
 - 成功は終了コード0、失敗・保護で処理できない項目ありは1、引数の誤りや上限による未完了（AIの日記を次の実行に回したときを含む）は2、中断は130です。
 - 期間レビューの `max_calls` と `runtime_minutes` は、sourceごとの1回の実行に適用します。
 

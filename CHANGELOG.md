@@ -9,6 +9,9 @@ Git で独立したバージョン更新を確認できない 0.19.x、0.26.x、
 
 ## Unreleased
 
+- Add weekly reflections with `ai-dreams build`. The command combines agent diaries, compares weekly metrics, checks prior findings, and issues reviewable tasks to Actions. Use `--dry-run` to preview the note and Action edits. Configuration schema 12.4.0 also reads 12.0–12.3.
+  - Compare recurring signals across days and agents. Weekly records separate symptoms, mechanisms, user inferences and actionable edits, and retain discarded observations for review. Dry runs can reuse weekly responses. Edits to checked proposals carry through to the judgment ledger and the next weekly reflection.
+
 - Support per-agent AI daily notes (`{agent}` placeholder in `vault.ai_dailies.dir` / `filename`, e.g. `{date:%Y%m%d} {agent}.md`), Frontmatter `agent:` field, independent per-agent carryover chains, per-agent metrics/run artifacts (`<date>-<app>.json` and `<day>/<app>/<scope>/`), `--agent` CLI filtering, and per-agent model profiles (`processes.ai_dailies.agent_profiles` in configuration schema `12.3.0`, accepting `12.0.0`–`12.2.0`).
 - Implement stage 2b of AI dailies (`ai-dailies build`): extract source-cited entries of work themes, successes, friction root causes, user learnings/preferences, and carryover via `tkn_genai_bridge` (`profiles/ai-dailies/ja/`), with `--no-ai` for the mechanical stage-2a diary and `--no-cache` for fresh extraction.
   - Group sub-invocations (such as `codex exec`) into parent work themes while keeping 5.3 mechanical counts over all conversations, capping subcall input share at 20% on interactive days, and showing the parent session citation first.

@@ -130,6 +130,23 @@ class AiDailiesProcessSettings(BaseModel):
         return value
 
 
+class AiDreamsProcessSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    genai_profile: str | None = Field(default=None, min_length=1)
+    language: Literal["ja"] = "ja"
+    cache: bool = True
+    max_input_chars: int = Field(default=80000, ge=1)
+    max_output_chars: int = Field(default=1500, ge=1, le=2000)
+    max_candidates: int = Field(default=5, ge=1, le=10)
+    max_drilldown_requests: int = Field(default=5, ge=0, le=10)
+    max_drilldown_chars: int = Field(default=8000, ge=0, le=30000)
+    write_proposals: bool = True
+    stale_proposal_days: int = Field(default=30, ge=1, le=365)
+    max_pending_proposals: int = Field(default=10, ge=1, le=100)
+    zero_adoption_weeks_alert: int = Field(default=4, ge=1, le=52)
+
+
 class ProcessSettings(BaseModel):
     """Work folders of the note processes; independent of the per-source review stores."""
 
@@ -137,6 +154,7 @@ class ProcessSettings(BaseModel):
 
     data_root: Path = Field(default_factory=lambda: default_app_root() / "processes" / "data")
     state_root: Path = Field(default_factory=lambda: default_app_root() / "processes" / "state")
+    ai_dreams: AiDreamsProcessSettings = Field(default_factory=AiDreamsProcessSettings)
     ai_dailies: AiDailiesProcessSettings = Field(default_factory=AiDailiesProcessSettings)
     actions: ActionsLinkSettings = Field(default_factory=ActionsLinkSettings)
 
@@ -178,17 +196,29 @@ class ActionSections(BaseModel):
 
     goal: str = r"^#{2,6}\s+(?:\d+\.\s*)?Goal\b"
 
-    @field_validator("notes", "goal")
+    tasks: str = r"^#{2,6}\s+(?:\d+\.\s*)?(?:Gaps\s*&\s*Actions|Tasks)\b"
+
+    @field_validator("notes", "goal", "tasks")
     @classmethod
     def compiles(cls, value: str) -> str:
         re.compile(value)
         return value
 
 
+class ActionProposalBlockSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    callout: str = Field(default="ai-proposal", pattern=r"^[A-Za-z0-9_-]+$")
+    heading: str = Field(default="未確認の差分案", pattern=r"^[^\r\n]+$")
+    position: Literal["body-start"] = "body-start"
+    max_items: int = Field(default=5, ge=1, le=20)
+
+
 class ActionSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     dir: str = "actions"
+    proposal_block: ActionProposalBlockSettings = Field(default_factory=ActionProposalBlockSettings)
     frontmatter: ActionFrontmatter = Field(default_factory=ActionFrontmatter)
     statuses: ActionStatuses = Field(default_factory=ActionStatuses)
     sections: ActionSections = Field(default_factory=ActionSections)
@@ -348,12 +378,16 @@ class AiDailySettings(BaseModel):
 
 
 class AiDreamsLocation(BaseModel):
-    """Read-only weekly note location, named by ISO year and week."""
+    """Weekly note location, named by ISO year and week."""
 
     model_config = ConfigDict(extra="forbid")
     dir: str = "ai-dreams/{isoyear}"
     filename: str = "{isoyear}-W{isoweek:02d} AI.md"
     type: str = "aiDream"
+    schema_version: str = Field(default="1.0.0", pattern=r"^\d+\.\d+\.\d+$")
+
+    def relative_path(self, isoyear: int, isoweek: int) -> str:
+        return f"{self.dir}/{self.filename}".format(isoyear=isoyear, isoweek=isoweek)
 
     @model_validator(mode="after")
     def weekly_path(self) -> Self:
@@ -372,10 +406,37 @@ class AiDreamsLocation(BaseModel):
         return self
 
 
+class DreamsSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_action: str | None = None
+    self_notes: list[str] = Field(default_factory=list)
+
+    @field_validator("self_notes")
+    @classmethod
+    def relative_globs(cls, patterns: list[str]) -> list[str]:
+        if any(not s or Path(s).anchor or ".." in Path(s).parts for s in patterns):
+            raise ValueError("self_notes must be glob patterns relative to the Vault")
+        return patterns
+
+
+class ReviewStatusSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(default="reviewStatus", pattern=r"^[^:#\s]+$")
+    unreviewed: str = "unreviewed"
+    accepted: str = "accepted"
+
+
 class VaultSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     root: Path | None = None
+    dreams: DreamsSettings = Field(default_factory=DreamsSettings)
+    review_status: ReviewStatusSettings = Field(default_factory=ReviewStatusSettings)
+    instruction_files: list[str] = Field(default_factory=lambda: [
+        "**/AGENTS.md", "**/CLAUDE.md", "**/SKILL.md", "**/*Spec*.md", "specs/**/*.md",
+    ])
     actions: ActionSettings = Field(default_factory=ActionSettings)
     dailies: DailySettings = Field(default_factory=DailySettings)
     ai_dreams: AiDreamsLocation | None = None

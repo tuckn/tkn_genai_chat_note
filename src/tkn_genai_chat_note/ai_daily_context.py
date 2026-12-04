@@ -12,7 +12,7 @@ from string import Formatter
 from typing import TypedDict
 
 from .ai_daily_text import redact
-from .process_settings import VaultSettings
+from .process_settings import AiDreamsLocation, VaultSettings
 from .vault_actions import ActionNote, notes_lines
 
 CARRY = re.compile(r"^##\s+持ち越し\s*$")
@@ -44,9 +44,9 @@ def previous_carry_texts(body: str) -> list[str]:
 
 def dream_headings(vault: VaultSettings, as_of: date) -> str:
     """Match configured weekly paths, then select the latest ISO week closed before the diary."""
-    location = vault.ai_dreams
-    if location is None or vault.root is None:
+    if vault.root is None:
         return ""
+    location = vault.ai_dreams or AiDreamsLocation()
     template = f"{location.dir}/{location.filename}"
     pattern = ""
     glob = ""

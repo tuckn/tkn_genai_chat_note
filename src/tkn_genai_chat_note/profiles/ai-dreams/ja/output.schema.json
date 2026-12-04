@@ -1,0 +1,306 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "description": {
+      "type": "string"
+    },
+    "frictions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "pattern": {
+            "type": "string"
+          },
+          "mechanism": {
+            "type": "string"
+          },
+          "diaryIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "evidenceIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "priorId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cause": {
+            "type": "string",
+            "enum": [
+              "入口がない",
+              "パスの思い込み",
+              "名前が紛らわしい",
+              "資料が古い",
+              "ツールの使い方",
+              "環境",
+              "本人の意図の読み違い"
+            ]
+          }
+        },
+        "required": [
+          "pattern",
+          "mechanism",
+          "diaryIds",
+          "evidenceIds",
+          "priorId",
+          "cause"
+        ]
+      }
+    },
+    "userInsights": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "scope": {
+            "type": "string"
+          },
+          "inference": {
+            "type": "string"
+          },
+          "diaryIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "evidenceIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "priorId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subject": {
+            "type": "string",
+            "enum": [
+              "user",
+              "third_party"
+            ]
+          }
+        },
+        "required": [
+          "scope",
+          "inference",
+          "diaryIds",
+          "evidenceIds",
+          "priorId",
+          "subject"
+        ]
+      }
+    },
+    "candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "changeSummary": {
+            "type": "string"
+          },
+          "expectedEffect": {
+            "type": "string"
+          },
+          "diaryIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "evidenceIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "priorId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "targetKind": {
+            "type": "string",
+            "enum": [
+              "self_note",
+              "instruction",
+              "action"
+            ]
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "changeSummary",
+          "expectedEffect",
+          "diaryIds",
+          "evidenceIds",
+          "priorId",
+          "targetKind",
+          "target"
+        ]
+      }
+    },
+    "priorVerdicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "confirmed",
+              "resolved",
+              "refuted",
+              "untouched"
+            ]
+          },
+          "diaryIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "verdict",
+          "diaryIds"
+        ]
+      }
+    },
+    "drilldownRequests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "sessionId": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sessionId",
+          "reason"
+        ]
+      }
+    },
+    "discardedAsOneOff": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "observation": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "diaryIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "observation",
+          "reason",
+          "diaryIds"
+        ]
+      }
+    },
+    "discardedAsWeakInference": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "observation": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "diaryIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "observation",
+          "reason",
+          "diaryIds"
+        ]
+      }
+    },
+    "discardedAsVagueCandidate": {
+      "type": "array",
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "observation": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "diaryIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "observation",
+          "reason",
+          "diaryIds"
+        ]
+      }
+    }
+  },
+  "required": [
+    "description",
+    "frictions",
+    "userInsights",
+    "candidates",
+    "priorVerdicts",
+    "drilldownRequests",
+    "discardedAsOneOff",
+    "discardedAsWeakInference",
+    "discardedAsVagueCandidate"
+  ]
+}

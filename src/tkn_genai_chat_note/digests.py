@@ -196,10 +196,68 @@ def failure_kind(event: ToolEvent) -> str | None:
     return next((kind for kind, markers in FAILURE_KINDS if any(marker in text for marker in markers)), "other")
 
 
-def _error_summary(event: ToolEvent, kind: str) -> str:
+def _stringify_tool_content(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+            else:
+                parts.append(json.dumps(item, ensure_ascii=False))
+        return "\n".join(parts)
+    if content is None:
+        return ""
+    return json.dumps(content, ensure_ascii=False)
+
+
+def raw_tool_error(raw_lines: list[bytes], event: ToolEvent) -> str | None:
+    """Extract the full tool error text from the raw JSONL line so redaction sees whole secrets."""
+    line_number = event.result_line_number or event.line_number
+    if not line_number or not 1 <= line_number <= len(raw_lines):
+        return None
+    try:
+        obj = json.loads(raw_lines[line_number - 1].decode("utf-8", errors="replace"))
+    except ValueError:
+        return None
+    if not isinstance(obj, dict):
+        return None
+    payload = obj.get("payload")
+    if isinstance(payload, dict):
+        if "output" in payload and payload["output"] is not None:
+            return _stringify_tool_content(payload["output"])
+        item = payload.get("item")
+        if isinstance(item, dict) and "aggregated_output" in item and item["aggregated_output"] is not None:
+            return _stringify_tool_content(item["aggregated_output"])
+    message = obj.get("message")
+    if isinstance(message, dict) and isinstance(message.get("content"), list):
+        matched = [
+            _stringify_tool_content(block.get("content"))
+            for block in message["content"]
+            if isinstance(block, dict) and block.get("type") == "tool_result"
+            and event.call_id and block.get("tool_use_id") == event.call_id
+        ]
+        if matched:
+            return "\n".join(matched)
+        errors = [
+            _stringify_tool_content(block.get("content"))
+            for block in message["content"]
+            if isinstance(block, dict) and block.get("type") == "tool_result" and block.get("is_error")
+        ]
+        if errors:
+            return "\n".join(errors)
+    if isinstance(obj.get("toolUseResult"), str):
+        return str(obj["toolUseResult"])
+    return None
+
+
+def _error_summary(raw_text: str, kind: str) -> str:
     # A result can contain an entire command transcript. Keep one diagnostic line, after
     # masking credentials so truncating a long token cannot leave a recognizable prefix.
-    safe = redact(event.error_preview)
+    safe = redact(raw_text)
     lines = [" ".join(line.split()) for line in safe.splitlines() if line.strip()]
     markers = next((markers for name, markers in FAILURE_KINDS if name == kind), ("error", "failed", "exception"))
     diagnostic = next((line for line in lines if any(m in line.casefold() for m in markers)), "")
@@ -417,6 +475,7 @@ def build_digest(log: LogFile, data: bytes, content_sha256: str, context: Digest
                    "text": m.text[:FINAL_ANSWER_CHARS]} for m in extra_answers
                   if m.line_number not in final_lines]
     finder = _VaultFinder(context)
+    raw_lines = re.split(rb"\r\n|\n", data)
     tool_events: list[dict[str, Any]] = []
     touches: dict[tuple[str, str], dict[str, Any]] = {}
     written: dict[str, dict[str, Any]] = {}
@@ -435,7 +494,12 @@ def build_digest(log: LogFile, data: bytes, content_sha256: str, context: Digest
             "sidechain": event.is_sidechain,
         }
         if succeeded is False and item["failureKind"]:
-            item["errorSummary"] = _error_summary(event, item["failureKind"])
+            full_error = raw_tool_error(raw_lines, event)
+            if full_error is not None:
+                item["errorSummary"] = _error_summary(full_error, item["failureKind"])
+                item["errorPreview"] = redact(full_error)[:200]
+            else:
+                item["errorSummary"] = ""
         tool_events.append(item)
         if succeeded is False and category in {"read", "edit"}:
             continue
@@ -523,7 +587,8 @@ class DigestStore:
     twice in one run (a `.jsonl` and its `.jsonl.zst`, or both locations of `auto`) is digested once.
     """
 
-    def __init__(self, context: DigestContext, cache_root: Path | None) -> None:
+    def __init__(self, context: DigestContext, cache_root: Path | None, *, read_only: bool = False) -> None:
+        self.read_only = read_only
         self.context = context
         self.signature = context.signature()
         self.root = digest_cache_root(cache_root) if cache_root is not None else None
@@ -539,8 +604,8 @@ class DigestStore:
             raise PipelineError(f"digest cache path leaves {root}: {path}")
         return path
 
-    def _cached(self, log: LogFile, content_sha256: str,
-                codex_titles: dict[str, list[Title]]) -> dict[str, Any] | None:
+    def cached_version(self, log: LogFile, content_sha256: str) -> dict[str, Any] | None:
+        """Read a specific transcript version, even when its source is no longer online."""
         if self.root is None:
             return None
         path = self.path(log)
@@ -555,6 +620,13 @@ class DigestStore:
                 and file.get("contentSha256") == content_sha256
                 and (file.get("app"), file.get("sourceId"), file.get("relativePath"))
                 == (log.app, log.source_id, log.relative_path)):
+            return None
+        return cached
+
+    def _cached(self, log: LogFile, content_sha256: str,
+                codex_titles: dict[str, list[Title]]) -> dict[str, Any] | None:
+        cached = self.cached_version(log, content_sha256)
+        if cached is None:
             return None
         session = cached.get("session")
         reference = session.get("sessionRef") if isinstance(session, dict) else None
@@ -587,7 +659,7 @@ class DigestStore:
             if cached is not None:
                 return cached, "cached"
         digest = build_digest(log, data, content_sha256, self.context, source.codex_titles)
-        if self.root is not None:
+        if self.root is not None and not self.read_only:
             atomic_write_json(self.path(log), digest)
         return digest, "built"
 

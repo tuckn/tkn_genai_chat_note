@@ -1,4 +1,4 @@
-schema_version: "12.3.0"
+schema_version: "12.4.0"
 # One shared cache base; codex/source_id partitions are automatic.
 cache_root: ~/.cache/genai_chat_note
 
@@ -126,7 +126,20 @@ processes:
     max_input_chars: 60000
     max_context_chars: 3000
     max_output_chars: 2000
-# The Vault's conventions. Only the AI's diary (ai_dailies) is written; other notes are read only.
+  ai_dreams:
+    genai_profile: null
+    language: ja
+    cache: true
+    max_input_chars: 80000
+    max_output_chars: 1500
+    max_candidates: 5
+    max_drilldown_requests: 5
+    max_drilldown_chars: 8000
+    write_proposals: true
+    stale_proposal_days: 30
+    max_pending_proposals: 10
+    zero_adoption_weeks_alert: 4
+# Weekly builds can publish task proposals in existing Actions.
 vault:
   root: null  # C:/path/to/vault
   actions:
@@ -145,7 +158,9 @@ vault:
       in_progress: [InProgress]
       not_started: [NotStarted]
       closed: [Completed, Done, Closed]
+    proposal_block: {callout: ai-proposal, heading: 未確認の差分案, position: body-start, max_items: 5}
     sections:
+      tasks: '^#{2,6}\s+(?:\d+\.\s*)?(?:Gaps\s*&\s*Actions|Tasks)\b'
       notes: '^#{2,6}\s+(?:\d+\.\s*)?(?:Notes|Log)\b'  # Headings of the sections with record lines; every match is read.
     # record_line: a regular expression with the named group `evidence`. The default reads
     # `- DECIDED (user): <結論>。根拠: <根拠>` below a `### YYYY-MM-DD` heading (kinds DECIDED, DONE,
@@ -157,7 +172,13 @@ vault:
   dailies:  # The person's Daily (one note per date): only linked from the AI's diary, never written.
     dir: dailies/{date:%Y}
     filename: "{date:%Y%m%d}.md"
-  # ai_dreams:  # Optional, read only.
+  dreams:
+    target_action: null  # Stem, file name or Vault-relative path of the Action for instruction/self-note tasks.
+    self_notes: []       # For example ["profile/**/*.md"].
+  review_status: {key: reviewStatus, unreviewed: unreviewed, accepted: accepted}
+  instruction_files: ["**/AGENTS.md", "**/CLAUDE.md", "**/SKILL.md", "**/*Spec*.md", "specs/**/*.md"]
+  # ai_dreams:  # Optional override of the weekly build destination.
+  #   schema_version: "1.0.0"
   #   dir: ai-dreams/{isoyear}
   #   filename: "{isoyear}-W{isoweek:02d} AI.md"
   ai_dailies:  # The AI's diary, written by `ai-dailies build` (use {agent} in dir or filename for one note per agent).

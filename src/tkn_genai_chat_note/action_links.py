@@ -132,6 +132,20 @@ def check_work_roots(config: AppConfig, paths: PathText, *, extra: tuple[tuple[s
                                         f"the Vault: {root}")
 
 
+def check_process_roots(config: AppConfig, paths: PathText, *, extra: tuple[tuple[str, Path], ...] = ()) -> None:
+    """Keep the process state and caches separate from both read-only inputs and retained data."""
+    check_work_roots(config, paths, extra=extra)
+    # Previews, model artifacts, and enabled caches must be isolated from kept data.
+    data = config.processes.data_root
+    others = [("processes.state_root", config.processes.state_root)]
+    if config.digests.cache:
+        others.append(("the digest cache (cache_root/digests)", digest_cache_root(config.cache_root)))
+    for name, other in [*others, *extra]:
+        for left, right in ((str(other), str(data)), (str(other.resolve()), str(data.resolve()))):
+            if paths.is_within(left, right) or paths.is_within(right, left):
+                raise PipelineError(f"{name} must not overlap processes.data_root: {other}, {data}")
+
+
 PASTED_TAG = re.compile(r"</?pasted_content\b[^>]*>", re.IGNORECASE)
 
 

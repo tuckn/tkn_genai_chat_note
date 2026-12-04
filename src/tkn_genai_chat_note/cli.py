@@ -176,7 +176,15 @@ def build_parser() -> argparse.ArgumentParser:
     ai_build.add_argument("--agent", action="append",
                           help="Build diaries only for the given agent(s), e.g. codex, claude-code "
                                "(requires {agent} in vault.ai_dailies)")
-    usage_report =commands.add_parser("build-report", help="Build an offline token usage and reference-cost report")
+    dreams = commands.add_parser("ai-dreams", help="Build weekly reflections from AI diaries")
+    weekly = dreams.add_subparsers(dest="ai_dreams_command", required=True).add_parser("build")
+    weekly.add_argument("--week", metavar="YYYY-Www", help="Last ISO week (default: last completed week)")
+    weekly.add_argument("--weeks", type=int, default=1, help="Number of consecutive weeks, 1 to 53")
+    weekly.add_argument("--dry-run", action="store_true", help="Write previews under processes.state_root")
+    weekly.add_argument("--no-cache", action="store_true", help="Generate fresh responses")
+    weekly.add_argument("--no-proposals", action="store_true", help="Skip Action judgments and proposal blocks")
+    weekly.add_argument("--no-raw-drilldown", action="store_true", help="Skip the second evidence pass")
+    usage_report = commands.add_parser("build-report", help="Build an offline token usage and reference-cost report")
     usage_report.add_argument("--dry-run", action="store_true", help="Aggregate without writing or opening")
     usage_report.add_argument("--no-open", action="store_true", help="Write the report without opening a browser")
     scheduled = commands.add_parser(
@@ -334,6 +342,7 @@ def _run(args: argparse.Namespace, pending: list[dict[str, Any]], targets: dict[
     from .pipeline import pipeline_status, run_pipeline, run_scheduled
 
     config = load_app_config(explicit_path=args.config, overrides=_overrides(args),
+                             ai_dreams=args.command == "ai-dreams",
                              ai_dailies=args.command == "ai-dailies",
                              ai_dailies_agents=getattr(args, "agent", None) if args.command == "ai-dailies" else None)
     targets["sources"] = {
@@ -409,6 +418,15 @@ def _run(args: argparse.Namespace, pending: list[dict[str, Any]], targets: dict[
         log_success(LOGGER, "ai-dailies build: %s", counts)
         LOGGER.info("Report: %s", result["reportPath"])
         return 0
+    if args.command == "ai-dreams":
+        from .ai_dreams import build_ai_dreams
+
+        result = build_ai_dreams(config, week=args.week, weeks=args.weeks, dry_run=args.dry_run,
+                                 no_cache=args.no_cache, no_proposals=args.no_proposals,
+                                 no_raw_drilldown=args.no_raw_drilldown)
+        save(result)
+        LOGGER.info("Weekly reflections: %s. Report: %s", result["notes"], result["reportPath"])
+        return 0 if result["complete"] else 2
     if args.command == "build-report":
         from .usage_report import build_usage_report
 
@@ -470,7 +488,7 @@ def _run(args: argparse.Namespace, pending: list[dict[str, Any]], targets: dict[
 
 
 def _command_name(args: argparse.Namespace) -> str:
-    keys = ("command", "config_command", "actions_command", "ai_dailies_command", "review_command",
+    keys = ("command", "config_command", "actions_command", "ai_dailies_command", "ai_dreams_command", "review_command",
             "provenance_command", "raw_command")
     return " ".join(str(getattr(args, key)) for key in keys if getattr(args, key, None))
 

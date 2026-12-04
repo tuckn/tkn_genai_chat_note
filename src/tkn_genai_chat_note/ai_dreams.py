@@ -1,0 +1,383 @@
+"""Build weekly reflections in chronological order, with protected notes and reviewable Action tasks."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from collections import Counter
+from contextlib import ExitStack
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from uuid import uuid4
+
+from .action_links import check_process_roots, load_link_actions
+from .ai_dailies import PLAIN, NoteIdentity, NoteState, _read, _replace_if_unchanged, _sha256, _yaml
+from .ai_daily_generation import DailyProfile
+from .ai_daily_render import _plain
+from .ai_daily_text import redact, redact_value
+from .ai_dream_evidence import WeekEvidence
+from .ai_dream_generation import DreamContractError, Generation, drilldown_room
+from .ai_dream_history import adoption, baton, change_summary
+from .ai_dream_input import Row, catalog, contained, differences, discover, metrics, signals, week_name
+from .ai_dream_proposals import Proposals
+from .api_inference import ApiClient
+from .config import AppConfig
+from .generation_usage import usage_totals
+from .locks import exclusive_lock
+from .path_text import PathText
+from .process_settings import AiDreamsLocation
+from .runtime import PipelineError, atomic_write_bytes, atomic_write_json
+from .vault_actions import ActionNote
+
+LOGGER = logging.getLogger(__name__)
+SECTIONS = {"frictions": "繰り返したつまずきとその原因", "userInsights": "本人について分かったこと（推測）",
+            "candidates": "残すべき学びの候補"}
+
+
+def _weeks(week: str | None, weeks: int, today: date, dry: bool) -> list[date]:
+    if not 1 <= weeks <= 53:
+        raise PipelineError("--weeks must be between 1 and 53")
+    current = today - timedelta(days=today.weekday())
+    last = current - timedelta(weeks=1)
+    if week is not None:
+        m = re.fullmatch(r"(\d{4})-W(\d{2})", week)
+        if not m:
+            raise PipelineError("--week must be YYYY-Www")
+        try:
+            last = date.fromisocalendar(int(m[1]), int(m[2]), 1)
+        except ValueError as exc:
+            raise PipelineError(f"invalid ISO week: {week}") from exc
+    if last > current or last == current and not dry:
+        raise PipelineError("future weeks cannot be built; the current week requires --dry-run")
+    return [last - timedelta(weeks=i) for i in reversed(range(weeks))]
+
+
+def statistic(notes: list[Row], t: Row, delta: Row) -> str:
+    counts = Counter(n["agent"] for n in notes)
+    agents = "・".join(f"{agent} {counts[agent]}" for agent in sorted(counts))
+    work = t["startedWithWork"]
+    return (f"- 統計：対象日記 {len(notes)}件（{agents}）／資料探し {t['lookups']}回（前週比 {delta['lookups']:+d}）"
+            f"・読込失敗 {t['readFailures']}件・再検索 {t['repeatedSearches']}件・再読 {t['rereadFiles']}件"
+            f"・広走査 {t['broadScans']}件・拒否 {t['rejections']}件・確定訂正 {t['confirmedCorrections']}件"
+            f"／Action事前読込 {t['readActionBeforeWork']}/{work}・記録 {t['recordedInNotes']}/{work}")
+
+
+def body(record: Row, *, reserve: bool = False) -> str:
+    lines = []
+    for section, title in SECTIONS.items():
+        lines.extend([f"## {title}", ""])
+        if not record[section]:
+            lines.append("なし")
+        for e in record[section]:
+            refs = [f"[[{stem}]]" for stem in e["diaries"]]
+            raw_refs = [str(eid) for eid in (e.get("rawEvidenceIds") or []) if eid]
+            refs.extend(raw_refs)
+            if section == "frictions":
+                pattern = e["pattern"] if "pattern" in e else e["text"]
+                text = f"{_plain(pattern).rstrip('。')}：{e['cause']}"
+                if "mechanism" in e:
+                    text += f"。{_plain(e['mechanism'])}"
+            elif section == "userInsights":
+                text = (f"{_plain(e['scope']).rstrip('。：')}：{_plain(e['inference'])}"
+                        if "scope" in e else _plain(e["text"]))
+            else:
+                text = f"{_plain(e['target'])} に {_plain(change_summary(e)).rstrip('。')}"
+                if "expectedEffect" in e:
+                    text += f"。効果：{_plain(e['expectedEffect'])}"
+                pid = e.get("proposalId") or ("P-00000000-00" if reserve else "")
+                if pid:
+                    refs.insert(0, f"差分案 {pid}")
+            lines.append(f"- {text}（{'、'.join(refs)}）")
+        if section == "frictions":
+            lines.append(record["statisticsLine"])
+        lines.append("")
+    return "\n".join(lines)
+
+
+def fit(record: Row, limit: int, reserve: bool) -> None:
+    choices = {s: record[s] for s in SECTIONS}
+    for s in SECTIONS:
+        record[s] = []
+    if len(body(record)) > limit:
+        raise DreamContractError("max_output_chars cannot fit the fixed headings and statistics")
+    for index in range(max(map(len, choices.values()), default=0)):
+        for s, rows in choices.items():
+            if index < len(rows):
+                record[s].append(rows[index])
+                if len(body(record, reserve=reserve)) > limit:
+                    record[s].pop()
+
+
+def render(config: AppConfig, location: AiDreamsLocation, record: Row, notes: list[Row],
+           title: str, identity: NoteIdentity) -> bytes:
+    review = config.vault.review_status
+    fields = {"type": location.type, "schemaVersion": location.schema_version, "title": title,
+              "description": record["description"], "aiDailies": [f"[[{d['link']}]]" for d in notes],
+              "generator": f"tkn-genai-chat-note ({record['model']})", review.key: review.unreviewed,
+              "created": identity.created, "updated": identity.updated, "noteId": identity.note_id}
+    header = []
+    for key, value in redact_value(fields).items():
+        if key == "aiDailies" and value:
+            header.extend(["aiDailies:", *(f"  - {_yaml(link)}" for link in value)])
+        elif key in ("type", review.key) and PLAIN.fullmatch(value):
+            header.append(f"{key}: {value}")
+        else:
+            header.append(f"{key}: {json.dumps(value, ensure_ascii=False)}")
+    return ("\n".join(["---", *header, "---", "", body(record)])).encode()
+
+
+def _record(root: Path, monday: date) -> Path:
+    week = week_name(monday)
+    return contained(root, f"records/{week[:4]}/{week}.json")
+
+
+class WeeklyNotes(NoteState):
+    """Recover the ownership hash and baton together after the Markdown replacement."""
+
+    def __init__(self, config: AppConfig, state_root: Path, dry: bool) -> None:
+        super().__init__(contained(state_root, "notes.json"), strict=True)
+        assert config.vault.root
+        self.vault = config.vault.root
+        self.data = contained(config.processes.data_root, "ai-dreams")
+        self.intent = contained(state_root, "note-edit.json")
+        if self.intent.is_file():
+            intent = json.loads(self.intent.read_text(encoding="utf-8"))
+            seen = _read(contained(self.vault, intent["relative"]))
+            sha = _sha256(seen) if seen is not None else None
+            if sha == intent["ownership"]["sha256"]:
+                self._finish(intent, dry)
+            elif sha != intent["before"]:
+                raise PipelineError("weekly note changed during an interrupted write; review note-edit.json")
+            elif not dry:
+                self.intent.unlink()
+
+    def _finish(self, intent: Row, dry: bool) -> None:
+        self.notes[intent["relative"]] = intent["ownership"]
+        if not dry:
+            self.save()
+            atomic_write_json(_record(self.data, date.fromisoformat(intent["monday"])), intent["record"])
+            self.intent.unlink()
+
+    def publish(self, relative: str, monday: date, record: Row, identity: NoteIdentity,
+                seen: bytes | None, content: bytes) -> bool:
+        target = contained(self.vault, relative)
+        intent = {"relative": relative, "monday": monday.isoformat(), "record": record,
+                  "before": _sha256(seen) if seen is not None else None,
+                  "ownership": {"week": week_name(monday), "noteId": identity.note_id, "created": identity.created,
+                                "updated": identity.updated, "sha256": _sha256(content)}}
+        atomic_write_json(self.intent, intent)
+        if seen == content:
+            outcome = "written" if _read(target) == seen else "changed"
+        else:
+            outcome = _replace_if_unchanged(target, content, seen)
+        if outcome != "written":
+            self.intent.unlink()
+            return False
+        self._finish(intent, False)
+        return True
+
+
+def _build_week(config: AppConfig, monday: date, generation: Generation, proposals: Proposals, *,
+                apply: bool, raw: bool, actions: list[ActionNote], prior: Row, state: WeeklyNotes,
+                observed: list[str]) -> tuple[Row, Row]:
+    now, run, dry = proposals.now, proposals.run, proposals.dry
+    week = week_name(monday)
+    root = config.vault.root
+    assert root
+    loc = config.vault.ai_dreams or AiDreamsLocation()
+    relative = loc.relative_path(*monday.isocalendar()[:2])
+    target = contained(root, relative)
+    warnings: list[str] = []
+    unreadable_dailies: list[str] = []
+    notes = discover(config, monday, warnings, unreadable=unreadable_dailies)
+    report: Row = {"week": week, "vaultPath": relative, "dailyCount": len(notes), "warnings": warnings}
+    rates = adoption(monday, proposals.judged, config.processes.ai_dreams.zero_adoption_weeks_alert,
+                     [*observed, week] if notes else observed)
+    report.update(adoption=rates, zeroAdoptionAlert=rates["zeroAdoptionAlert"])
+    if unreadable_dailies:
+        return {**report, "note": "error",
+                "reason": f"unreadable daily note(s): {'; '.join(unreadable_dailies)}"}, {}
+    if not notes:
+        return {**report, "note": "no-dailies"}, {}
+    seen = _read(target)
+    saved = state.notes.get(relative)
+    if saved and saved["week"] != week:
+        return {**report, "note": "kept", "reason": "path belongs to a different ISO week"}, {}
+    if (seen is not None and (not saved or saved.get("sha256") != _sha256(seen))) or (saved and seen is None):
+        return {**report, "note": "kept", "reason": "edited, moved, deleted or not owned by this process"}, {}
+    stamp = now.isoformat(timespec="seconds")
+    identity = (NoteIdentity(saved["noteId"], saved["created"], saved["updated"]) if saved
+                else NoteIdentity(str(uuid4()), stamp, stamp))
+    if seen is not None and now.timestamp() - target.stat().st_mtime < 1800:
+        return {**report, "note": "deferred", "reason": "modified within 30 minutes"}, {}
+    previous = monday - timedelta(weeks=1)
+    try:
+        stats = metrics(config, monday, notes)
+        old = metrics(config, previous, discover(config, previous, warnings))
+    except (ValueError, TypeError, KeyError, AttributeError, OSError) as exc:
+        return {**report, "note": "error", "reason": f"invalid daily metrics: {exc}"}, {}
+    delta = differences(stats.public(), old.public())
+    report.update(metrics=stats.public(), delta=delta)
+    evidence = WeekEvidence(config, monday, stats, warnings)
+    settings = config.processes.ai_dreams
+    requests_limit = settings.max_drilldown_requests if raw and settings.max_drilldown_chars else 0
+    reference = baton(monday, prior, proposals.judged, list(proposals.pending.values()), reviewed_on=now.date())
+    allowed = catalog(config, notes, stats.conversations, actions, warnings)
+    payload = {"week": week, "dailies": notes, "metrics": stats.public(), "previousMetrics": old.public(),
+               "delta": delta, "adoption": rates, "maxCandidates": settings.max_candidates,
+               "maxDrilldownRequests": requests_limit, "catalog": allowed,
+               "baton": reference, "signals": signals(notes, stats, actions),
+               "topConversations": evidence.top(stats)}
+    all_rejected = [e for e in proposals.judged.values() if e["status"] == "rejected"]
+    try:
+        record = generation.generate(payload, "extract", all_rejected=all_rejected)
+        requests = record.pop("drilldownRequests")
+        report["refusedDrilldownRequests"] = max(0, len(requests) - requests_limit) if requests_limit else 0
+        if requests and requests_limit:
+            room = settings.max_input_chars - len(generation.profile.prompt("", "x" * 160))
+            budget = min(settings.max_drilldown_chars, drilldown_room(payload, room))
+            excerpts, refused = evidence.excerpts(requests[:requests_limit], notes, budget)
+            report["refusedDrilldownRequests"] += refused
+            if not excerpts and refused < min(len(requests), requests_limit):
+                warnings.append("no dated raw excerpts fit the follow-up request")
+            if excerpts:
+                final_input = {**payload, "rawExcerpts": excerpts, "maxDrilldownRequests": 0}
+                record = generation.generate(final_input, "drilldown", all_rejected=all_rejected)
+                record.pop("drilldownRequests")
+        checked_accepted = list(dict.fromkeys([
+            *(str(i) for i in prior.get("checkedAcceptedIds", []) if isinstance(i, str)),
+            *(item["proposalId"] for item in reference["items"]
+              if item["id"].startswith("PA") and item.get("proposalId")),
+        ]))
+        record.update(
+            schemaVersion="2.0.0",
+            week=week,
+            statisticsLine=statistic(notes, stats.overall, delta["totals"]),
+            checkedAcceptedIds=checked_accepted,
+        )
+        record["aiDailies"] = [{k: n[k] for k in ("id", "agent", "date", "stem", "path")} for n in notes]
+        fit(record, settings.max_output_chars - 1, apply)
+    except DreamContractError as exc:
+        return {**report, "note": "error", "reason": redact(str(exc))}, {}
+    recheck_unreadable: list[str] = []
+    if discover(config, monday, warnings, unreadable=recheck_unreadable) != notes or recheck_unreadable:
+        return {**report, "note": "deferred", "reason": "source diaries changed during generation"}, {}
+    for c in record["candidates"]:
+        if c["targetKind"] in {"self_note", "action"} and not contained(root, c["target"]).is_file():
+            return {**report, "note": "deferred", "reason": "a proposed target moved during generation"}, {}
+    if _read(target) != seen:
+        return {**report, "note": "deferred", "reason": "weekly note changed during generation"}, {}
+    prepared = proposals.prepare_publish(record["candidates"], week, monday + timedelta(days=6)) if apply else []
+    content = render(config, loc, record, notes, target.stem, identity)
+    if seen and seen != content:
+        identity = NoteIdentity(identity.note_id, identity.created, stamp)
+        content = render(config, loc, record, notes, target.stem, identity)
+    atomic_write_json(run / week / "candidates.json", record["candidates"])
+    atomic_write_json(_record(run, monday), record)
+    status = "unchanged" if seen == content else ("rebuild" if seen else "create")
+    if dry:
+        preview = contained(run / "notes", relative)
+        atomic_write_bytes(preview, content)
+        report.update(note=status if status == "unchanged" else "would-" + status, previewPath=str(preview))
+    else:
+        if not state.publish(relative, monday, record, identity, seen, content):
+            return {**report, "note": "deferred", "reason": "weekly note changed before replacement"}, {}
+        if apply and prepared:
+            planned_ids = {p["id"] for edit in prepared for p in edit.issued}
+            committed_ids = proposals.commit_publish(prepared)
+            missing_ids = planned_ids - committed_ids
+            if missing_ids:
+                for c in record["candidates"]:
+                    if c.get("proposalId") in missing_ids:
+                        c.pop("proposalId", None)
+                reconciled = render(config, loc, record, notes, target.stem, identity)
+                atomic_write_json(run / week / "candidates.json", record["candidates"])
+                atomic_write_json(_record(run, monday), record)
+                if not state.publish(relative, monday, record, identity, content, reconciled):
+                    return {**report, "note": "deferred",
+                            "reason": "weekly note changed while reconciling deferred proposal IDs"}, {}
+        report.update(note={"create": "created", "rebuild": "rebuilt", "unchanged": "unchanged"}[status],
+                      notePath=str(target))
+    return report, record
+
+
+def build_ai_dreams(config: AppConfig, *, dry_run: bool = False, week: str | None = None, weeks: int = 1,
+                    no_cache: bool = False, no_proposals: bool = False, no_raw_drilldown: bool = False,
+                    now: datetime | None = None) -> Row:
+    vault = config.vault.root
+    if not vault or not vault.is_dir():
+        raise PipelineError("ai-dreams build requires an existing vault.root")
+    zone = timezone(timedelta(minutes=config.utc_offset_minutes))
+    fixed_now = now is not None
+    now = (now or datetime.now(zone)).astimezone(zone)
+    clock = (lambda: now) if fixed_now else (lambda: datetime.now(zone))
+    dates = _weeks(week, weeks, now.date(), dry_run)
+    settings = config.processes.ai_dreams
+    cache = config.cache_root / "ai-dreams" if settings.cache and not no_cache else None
+    paths = PathText(config.path_aliases)
+    extra = (("weekly response cache", cache),) if cache else ()
+    check_process_roots(config, paths, extra=extra)
+    state_root = contained(config.processes.state_root, "ai-dreams")
+    with ExitStack() as stack:
+        stack.enter_context(exclusive_lock(state_root / ".lock", "another ai-dreams build is running",
+                                           create_parent=True))
+        run = state_root / (now.strftime("%Y%m%dT%H%M%S%z") + "-" + uuid4().hex[:8])
+        state = WeeklyNotes(config, state_root, dry_run)
+        actions: list[ActionNote] = []
+        issues: list[str] = []
+        action_root = config.vault.actions_root
+        if action_root and action_root.is_dir():
+            if not action_root.resolve().is_relative_to(vault.resolve()):
+                raise PipelineError("vault.actions.dir leaves vault.root")
+            loaded, issues, _, _ = load_link_actions(config, paths)
+            actions = [a for a in loaded if a.path.resolve().is_relative_to(action_root.resolve()) and not a.issues]
+        proposals = Proposals(config, actions, now, run, dry_run, clock=clock)
+        apply = settings.write_proposals and not no_proposals
+        if apply:
+            proposals.collect()
+        if apply and dry_run:
+            atomic_write_json(run / "proposals-preview" / "changes.json", proposals.preview)
+        name = settings.genai_profile or config.generation.genai_profile
+        profile = config.generation.model_copy(update={"genai_profile": name})
+        inference = config.model_copy(update={"generation": profile}).inference_config()
+        api = ApiClient(inference, schema_name="ai_dream") if inference.inference_options.get("limits") else None
+        if api:
+            stack.callback(api.close)
+        gen = Generation(config, inference, DailyProfile.load(settings.language, "ai-dreams"), run, cache, api)
+        results = []
+        chain: dict[date, Row] = {}
+        data_root = state.data
+        observed = [p.stem for p in (data_root / "records").glob("*/*.json")]
+        observed.extend(p["week"] for p in [*proposals.pending.values(), *proposals.judged.values()])
+        for monday in dates:
+            previous = monday - timedelta(weeks=1)
+            prior = chain.get(previous)
+            if prior is None:
+                path = _record(data_root, previous)
+                prior = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+            before = gen.counts.copy()
+            result, record = _build_week(config, monday, gen, proposals, apply=apply, raw=not no_raw_drilldown,
+                                         actions=actions, prior=prior or {}, state=state, observed=observed)
+            result.update(gen.counts - before)
+            results.append(result)
+            if record:
+                observed.append(week_name(monday))
+                chain[monday] = record
+            elif result["note"] == "no-dailies":
+                chain[monday] = {}
+        alert = any(r["zeroAdoptionAlert"] for r in results)
+        if alert:
+            LOGGER.warning("No proposals accepted over %s consecutive weeks", settings.zero_adoption_weeks_alert)
+        warnings = redact_value([*issues, *proposals.warnings, *(w for r in results for w in r["warnings"])])
+        for warning in warnings:
+            LOGGER.warning("%s", warning)
+        report = {"ok": True, "schemaVersion": "1.0.0", "runId": run.name, "dryRun": dry_run, "weeks": results,
+                  "notes": dict(Counter(r["note"] for r in results)), "warnings": warnings, "zeroAdoptionAlert": alert,
+                  "complete": all(r["note"] not in ("deferred", "error") for r in results)
+                              and proposals.complete,
+                  "usage": usage_totals(gen.records), "modelCalls": 0, "cacheHits": 0, **gen.counts,
+                  "reportPath": str(run / "report.json")}
+        report = dict(redact_value(report))
+        atomic_write_json(run / "report.json", report)
+        return report

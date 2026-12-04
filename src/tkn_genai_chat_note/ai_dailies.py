@@ -27,7 +27,7 @@ from .action_links import (
     Conversation,
     ConversationLoad,
     LinkResult,
-    check_work_roots,
+    check_process_roots,
     digest_context,
     files_since,
     link_conversations,
@@ -42,7 +42,7 @@ from .ai_daily_render import diary_page, item_line
 from .ai_daily_text import SECTIONS, redact, redact_value
 from .api_inference import ApiClient
 from .config import AppConfig
-from .digests import PASTED_BLOCK, DigestContext, digest_cache_root
+from .digests import PASTED_BLOCK, DigestContext
 from .generation_usage import usage_totals
 from .locks import exclusive_lock
 from .path_text import PathText
@@ -346,13 +346,17 @@ def _read(path: Path) -> bytes | None:
 class NoteState:
     """What this command last wrote to each diary note: decides between rebuilding and appending."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, strict: bool = False) -> None:
         self.path = path
         try:
             value = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            if strict:
+                raise PipelineError(f"unreadable note ownership state: {path}") from exc
             value = {}
         notes = value.get("notes") if isinstance(value, dict) else None
+        if strict and path.exists() and not isinstance(notes, dict):
+            raise PipelineError(f"invalid note ownership state: {path}")
         self.notes: dict[str, dict[str, Any]] = notes if isinstance(notes, dict) else {}
 
     def save(self) -> None:
@@ -420,16 +424,7 @@ def build_ai_dailies(config: AppConfig, *, dry_run: bool, end: date | None = Non
     use_ai = settings.use_ai and not no_ai
     cache = config.cache_root / "ai-dailies" if use_ai and settings.cache and not no_cache else None
     extra = (("the diary cache (cache_root/ai-dailies)", cache),) if cache else ()
-    check_work_roots(config, paths, extra=extra)
-    # Previews, model artifacts, and enabled caches must be isolated from kept data.
-    data = config.processes.data_root
-    others = [("processes.state_root", config.processes.state_root)]
-    if config.digests.cache:
-        others.append(("the digest cache (cache_root/digests)", digest_cache_root(config.cache_root)))
-    for name, other in [*others, *extra]:
-        for left, right in ((str(other), str(data)), (str(other.resolve()), str(data.resolve()))):
-            if paths.is_within(left, right) or paths.is_within(right, left):
-                raise PipelineError(f"{name} must not overlap processes.data_root: {other}, {data}")
+    check_process_roots(config, paths, extra=extra)
     if config.vault.ai_dailies.per_agent:
         selected_apps = requested_agents or list(CHAT_APPS)
         target_pairs = [_target(config, day, agent=APP_NAMES[app]) for day in dates for app in selected_apps]

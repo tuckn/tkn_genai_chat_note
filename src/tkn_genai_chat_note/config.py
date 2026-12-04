@@ -31,8 +31,8 @@ from .runtime import (
     atomic_write_text,
 )
 
-CONFIG_SCHEMA_VERSION: Literal["12.3.0"] = "12.3.0"
-_CONFIG_SCHEMA_VERSION_PARTS = (12, 3, 0)
+CONFIG_SCHEMA_VERSION: Literal["12.4.0"] = "12.4.0"
+_CONFIG_SCHEMA_VERSION_PARTS = (12, 4, 0)
 _CONFIG_SCHEMA_VERSION_PATTERN = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 APP_DIRECTORY_NAME = "genai_chat_note"
 CONFIG_EXAMPLE_RESOURCE = "resources/config.example.yaml"
@@ -126,7 +126,7 @@ class AppConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: Literal["12.3.0"] = CONFIG_SCHEMA_VERSION
+    schema_version: Literal["12.4.0"] = CONFIG_SCHEMA_VERSION
     sources: dict[SourceId, CodexSourceConfig] = Field(default_factory=lambda: {DEFAULT_SOURCE_ID: CodexSourceConfig()})
     cache_root: Path = Field(default_factory=default_user_cache_root)
     report_path: Path = Field(default_factory=lambda: default_app_root() / "reports")
@@ -175,6 +175,9 @@ class AppConfig(BaseModel):
         if self.generation.genai_profile not in self.genai_profiles:
             raise ValueError(f"generation.genai_profile {self.generation.genai_profile!r} "
                              "must name an entry under genai_profiles")
+        dreams_profile = self.processes.ai_dreams.genai_profile
+        if dreams_profile is not None and dreams_profile not in self.genai_profiles:
+            raise ValueError(f"unknown processes.ai_dreams.genai_profile: {dreams_profile!r}")
         daily_profile = self.processes.ai_dailies.genai_profile
         if daily_profile is not None and daily_profile not in self.genai_profiles:
             raise ValueError(f"unknown processes.ai_dailies.genai_profile: {daily_profile!r}")
@@ -574,6 +577,7 @@ def _apply_runtime_overrides(
     working: Path,
     sources: dict[str, str],
     ai_dailies: bool,
+    ai_dreams: bool = False,
     ai_dailies_agents: list[str] | None = None,
 ) -> None:
     if "schema_version" in overrides:
@@ -594,7 +598,8 @@ def _apply_runtime_overrides(
     if requested is not None and provider is not None:
         raise PipelineError("use either --profile or --provider, not both")
     daily = merged["processes"]["ai_dailies"] if ai_dailies else {}
-    name = str(requested or daily.get("genai_profile") or generation.get("genai_profile", "codex-default"))
+    process = merged["processes"]["ai_dreams"] if ai_dreams else daily
+    name = str(requested or process.get("genai_profile") or generation.get("genai_profile", "codex-default"))
     if provider is not None:
         if provider not in PROVIDER_NAMES:
             raise PipelineError(f"unsupported inference provider: {provider}")
@@ -627,6 +632,9 @@ def _apply_runtime_overrides(
             daily["genai_profile"] = name
             daily["agent_profiles"] = {}
             sources["processes.ai_dailies.genai_profile"] = "CLI option"
+        if ai_dreams:
+            process["genai_profile"] = name
+            sources["processes.ai_dreams.genai_profile"] = "CLI option"
         generation["genai_profile"] = name
         sources["generation.genai_profile"] = "CLI option"
     target_names = [name]
@@ -697,6 +705,7 @@ def resolve_app_config(
     cwd: Path | None = None,
     overrides: dict[str, Any] | None = None,
     ai_dailies: bool = False,
+    ai_dreams: bool = False,
     ai_dailies_agents: list[str] | None = None,
 ) -> ConfigResolution:
     """Load defaults, global, project, explicit, then CLI overrides."""
@@ -752,6 +761,7 @@ def resolve_app_config(
         working=working,
         sources=sources,
         ai_dailies=ai_dailies,
+        ai_dreams=ai_dreams,
         ai_dailies_agents=ai_dailies_agents,
     )
     try:
@@ -779,6 +789,7 @@ def load_app_config(
     cwd: Path | None = None,
     overrides: dict[str, Any] | None = None,
     ai_dailies: bool = False,
+    ai_dreams: bool = False,
     ai_dailies_agents: list[str] | None = None,
 ) -> AppConfig:
     """Load and return the effective application configuration."""
@@ -788,6 +799,7 @@ def load_app_config(
         cwd=cwd,
         overrides=overrides,
         ai_dailies=ai_dailies,
+        ai_dreams=ai_dreams,
         ai_dailies_agents=ai_dailies_agents,
     ).config
 
