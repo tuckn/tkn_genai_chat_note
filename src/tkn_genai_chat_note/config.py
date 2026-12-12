@@ -403,7 +403,7 @@ def global_config_path() -> Path:
 
 
 def project_config_path(cwd: Path | None = None) -> Path:
-    return (cwd or Path.cwd()) / ".tkn" / "config.yaml"
+    return (cwd or Path.cwd()) / ".tkn" / APP_DIRECTORY_NAME / "config.yaml"
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):  # type: ignore[misc]  # PyYAML has no bundled type stubs.
@@ -714,9 +714,13 @@ def resolve_app_config(
     merged = _default_config_document()
     sources: dict[str, str] = {}
     _mark_sources(sources, _config_properties(merged), "built-in defaults")
+    project: Path | None = project_config_path(working)
+    # In the home folder both paths name the same file: read it once, as the user config.
+    if project is not None and project.resolve() == global_config_path().resolve():
+        project = None
     layer_specs = [
         ("global", global_config_path()),
-        ("project", project_config_path(working)),
+        ("project", project),
         (
             "explicit",
             explicit_path.expanduser().absolute() if explicit_path else None,

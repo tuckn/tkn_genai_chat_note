@@ -9,6 +9,8 @@ Git で独立したバージョン更新を確認できない 0.19.x、0.26.x、
 
 ## Unreleased
 
+- Read the working-folder configuration from `./.tkn/genai_chat_note/config.yaml` instead of `./.tkn/config.yaml` (incompatible change). The former location was shared with the author's other CLIs, so using several of them in one working folder made one CLI read another's settings. The former location is not read, and no warning is shown: if you keep a file there, move it below `./.tkn/genai_chat_note/`. Relative paths in a configuration file start from that file's folder, so adjust them after moving it. The order of precedence is unchanged. In the home folder this file is the user configuration itself, so it is read once, as the user configuration.
+
 - Add weekly reflections with `ai-dreams build`. The command combines agent diaries, compares weekly metrics, checks prior findings, and issues reviewable tasks to Actions. Use `--dry-run` to preview the note and Action edits. Configuration schema 12.4.0 also reads 12.0–12.3.
   - Compare recurring signals across days and agents. Weekly records separate symptoms, mechanisms, user inferences and actionable edits, and retain discarded observations for review. Dry runs can reuse weekly responses. Edits to checked proposals carry through to the judgment ledger and the next weekly reflection.
 

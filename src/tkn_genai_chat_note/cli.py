@@ -16,6 +16,7 @@ from .config import (
     global_config_path,
     initialize_user_config,
     load_app_config,
+    project_config_path,
     resolve_app_config,
 )
 from .console_logging import ColorFormatter, ConsoleFilter, log_success, supports_color
@@ -508,8 +509,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         args = parser.parse_args(argv)
         json_output = bool(args.json)
         _configure_logging(args)
-        targets["configPaths"] = [str(global_config_path()),
-                                  str(Path.cwd() / ".tkn/config.yaml")]
+        targets["configPaths"] = list(dict.fromkeys(
+            [str(global_config_path()), str(project_config_path())]))
         for key in ("config", "artifact"):
             path = getattr(args, key, None)
             if path is not None:

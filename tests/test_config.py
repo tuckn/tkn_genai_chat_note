@@ -87,7 +87,7 @@ def test_precedence_and_relative_paths(tmp_path: Path, monkeypatch: pytest.Monke
         },
     )
     write_yaml(
-        cwd / ".tkn/config.yaml",
+        cwd / ".tkn/genai_chat_note/config.yaml",
         {
             "runtime_minutes": 20,
             "genai_profiles": {"codex-default": {"model": "local"}},
@@ -125,7 +125,7 @@ def test_config_resolution_reports_the_winning_source(
         {"genai_profiles": {"codex-default": {"model": "global"}}},
     )
     write_yaml(
-        cwd / ".tkn/config.yaml",
+        cwd / ".tkn/genai_chat_note/config.yaml",
         {
             "genai_profiles": {"codex-default": {"model": "project"}},
             "runtime_minutes": 10,
@@ -156,7 +156,7 @@ def test_config_resolution_reports_the_winning_source(
 
 @pytest.mark.parametrize("value", [None, "custom.md"])
 def test_retired_summary_prompt_is_an_unknown_key(tmp_path: Path, value: object) -> None:
-    write_yaml(tmp_path / ".tkn/config.yaml", {"summary_prompt": value})
+    write_yaml(tmp_path / ".tkn/genai_chat_note/config.yaml", {"summary_prompt": value})
 
     with pytest.raises(PipelineError, match="unknown configuration key: summary_prompt"):
         load_app_config(cwd=tmp_path)
@@ -342,7 +342,7 @@ def test_source_layers_resolve_paths_and_preserve_generation(tmp_path: Path, mon
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     global_path = home / ".tkn/genai_chat_note/config.yaml"
     write_yaml(global_path, {"sources": {"pc": {"source_root": "logs"}}})
-    project = tmp_path / "work/.tkn/config.yaml"
+    project = tmp_path / "work/.tkn/genai_chat_note/config.yaml"
     write_yaml(
         project,
         {
@@ -428,7 +428,7 @@ def test_source_roots_keep_declaring_layer_and_config_list_reports_final_paths(t
     from tkn_genai_chat_note.config import config_document
 
     work = tmp_path / "work"
-    project = work / ".tkn/config.yaml"
+    project = work / ".tkn/genai_chat_note/config.yaml"
     project.parent.mkdir(parents=True)
     write_yaml(project, {"sources": {"machine": {"data_root": "project-data"}}})
     explicit = tmp_path / "explicit.yaml"
@@ -543,3 +543,18 @@ def test_per_agent_ai_dailies_template_and_agent_profiles_validation(tmp_path: P
     }}})
     with pytest.raises(PipelineError, match="must include \\{agent\\}"):
         load_app_config(explicit_path=path, cwd=tmp_path)
+
+
+def test_previous_working_folder_location_is_not_read(tmp_path: Path) -> None:
+    write_yaml(tmp_path / ".tkn/config.yaml", {"another_application": True})
+    resolution = resolve_app_config(cwd=tmp_path)
+    assert [layer["kind"] for layer in resolution.layers if layer["exists"]] == ["built-in"]
+
+
+def test_home_folder_reads_the_user_config_once() -> None:
+    user = Path.home() / ".tkn/genai_chat_note/config.yaml"
+    write_yaml(user, {"runtime_minutes": 17})
+    resolution = resolve_app_config(cwd=Path.home())
+    layers = [(layer["kind"], layer["path"]) for layer in resolution.layers]
+    assert layers == [("built-in", None), ("global", str(user))]
+    assert resolution.sources["runtime_minutes"].startswith("global:")

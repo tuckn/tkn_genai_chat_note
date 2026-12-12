@@ -35,7 +35,7 @@ def test_config_list_text_and_json_preserve_layers_and_are_readonly(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     global_config = Path.home() / ".tkn/genai_chat_note/config.yaml"
-    project_config = tmp_path / ".tkn/config.yaml"
+    project_config = tmp_path / ".tkn/genai_chat_note/config.yaml"
     explicit_config = tmp_path / "explicit.yaml"
     for path, settings in (
         (global_config, {"runtime_minutes": 31}),

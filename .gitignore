@@ -8,8 +8,7 @@ dist/
 *.egg-info/
 __pycache__/
 *.py[cod]
-.tkn/config.yaml
-.tkn/config.yaml.*.bak
+/.tkn/
 /data/
 /raw/
 /state/

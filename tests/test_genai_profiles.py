@@ -126,8 +126,8 @@ def test_generation_must_name_a_defined_profile(tmp_path):
 
 
 def test_layers_merge_by_name_and_provider_change_replaces_the_connection(tmp_path):
-    project = tmp_path / ".tkn/config.yaml"
-    project.parent.mkdir()
+    project = tmp_path / ".tkn/genai_chat_note/config.yaml"
+    project.parent.mkdir(parents=True)
     project.write_text(yaml.safe_dump({"schema_version": "12.0.0", "genai_profiles": profiles(),
                                        "generation": {"genai_profile": "azure-high"}}), encoding="utf-8")
     override = {"schema_version": "12.0.0", "genai_profiles": {"azure-high": {"reasoning_effort": "medium"}}}
