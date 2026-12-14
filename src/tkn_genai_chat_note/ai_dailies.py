@@ -466,18 +466,21 @@ def build_ai_dailies(config: AppConfig, *, dry_run: bool, end: date | None = Non
         lock = exclusive_lock(state_root / ".lock", f"another ai-dailies build is running: {state_root}",
                               create_parent=True)
         resources.enter_context(lock)
+        history = None
+        if config.memory_sources:
+            observed = current if now is not None else datetime.now(zone)
+            history = MemoryHistory(config, observed, dates, paths)
         return _build(config, dates, current, paths, dry_run=dry_run, use_ai=use_ai, cache=cache,
-                      resources=resources, requested_agents=requested_agents)
+                      resources=resources, requested_agents=requested_agents, history=history)
 
 
 def _build(config: AppConfig, dates: list[date], now: datetime, paths: PathText, *, dry_run: bool,
            use_ai: bool, cache: Path | None, resources: ExitStack,
-           requested_agents: list[str] | None = None) -> dict[str, Any]:
+           requested_agents: list[str] | None = None, history: MemoryHistory | None = None) -> dict[str, Any]:
     actions, action_issues, _without_status, index = load_link_actions(config, paths)
     context = digest_context(config, paths)
     source_apps = {name: src.app for name, src in config.chat_sources.items()}
-    history = MemoryHistory(config, now, dates) if config.memory_sources else None
-    loaded = load_conversations(config, context, files_since(config, history.start if history else dates[0]))
+    loaded = load_conversations(config, context, files_since(config, dates[0]))
     wanted = {day.isoformat() for day in dates}
     selected = [c for c in loaded.conversations.values() if wanted.intersection(activity_dates(c, context))]
     window_start = datetime.combine(dates[0], datetime.min.time(), now.tzinfo)
@@ -492,10 +495,19 @@ def _build(config: AppConfig, dates: list[date], now: datetime, paths: PathText,
         "; ".join(filter(None, (incomplete_inputs(loaded, app=a, source_apps=source_apps) for a in requested_agents)))
         if requested_agents is not None else incomplete_inputs(loaded)
     )
-    changes = history.collect(
-        loaded.conversations.values(), context, run_root if dry_run else None,
-        claude_incomplete=bool(incomplete_inputs(loaded, app="claude-code", source_apps=source_apps)),
-    ) if history else {}
+    changes: dict[date, list[dict[str, Any]]] = {}
+    if history:
+        # A gap or a retry may need older Claude transcripts. Keep their failures, duplicate
+        # selection and subagent grouping out of the diary's normal input window.
+        evidence = loaded
+        if history.start < dates[0] and any(s.app == "claude-code" for s in history.sources.values()):
+            claude = {k: s for k, s in config.chat_sources.items() if s.app == "claude-code"}
+            evidence = load_conversations(config.model_copy(update={"chat_sources": claude}),
+                                          context, files_since(config, history.start))
+        changes = history.collect(
+            evidence.conversations.values(), context, run_root if dry_run else None,
+            claude_incomplete=bool(incomplete_inputs(evidence, app="claude-code", source_apps=source_apps)),
+        )
     results: list[dict[str, Any]] = []
     profile = DailyProfile.load(config.processes.ai_dailies.language) if use_ai else None
     runners: dict[str, tuple[InferenceConfig, ApiClient | None]] = {}

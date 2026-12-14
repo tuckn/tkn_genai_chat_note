@@ -14,7 +14,8 @@ from .action_links import Conversation
 from .ai_daily_render import _plain
 from .config import AppConfig
 from .digests import DigestContext
-from .memory_sources import historical_file, scan
+from .memory_sources import historical_file, protect_memory, scan
+from .path_text import PathText
 from .process_settings import AGENT_DISPLAY_NAMES
 from .runtime import PipelineError, atomic_write_json
 
@@ -87,7 +88,7 @@ def _delta_date(delta: Row, edits: dict[date, list[Row]]) -> date:
 class MemoryHistory:
     """One scan per build under the diary lock. Advance across missed runs even for a backfill."""
 
-    def __init__(self, config: AppConfig, now: datetime, dates: list[date]) -> None:
+    def __init__(self, config: AppConfig, now: datetime, dates: list[date], paths: PathText) -> None:
         self.root = config.processes.data_root / "ai-dailies" / "memory"
         self.sources = config.memory_sources
         self.now = now
@@ -103,6 +104,8 @@ class MemoryHistory:
             first = self.previous.date()
             self.dates.update(first + timedelta(days=i) for i in range((now.date() - first).days))
         self.start = min(self.dates)
+        # Freeze the observation before the potentially long Action and conversation reads.
+        self.observation = scan(self.sources, paths, now)
 
     def _edits(self, conversations: Iterable[Conversation], context: DigestContext,
                files: dict[str, Row]) -> dict[str, dict[date, list[Row]]]:
@@ -148,7 +151,10 @@ class MemoryHistory:
         # Changing a filter or adding a source is not a mass edit of its contents.
         stable = {n for n, s in settings.items() if prior.get("sources", {}).get(n) == s}
         old = {k: f for k, f in prior.get("files", {}).items() if f["source"] in stable}
-        current = scan(self.sources, context.paths, self.now.tzinfo)
+        current = {k: f for k, f in self.observation.items() if f is not None}
+        for key, observed in self.observation.items():
+            if observed is None and key in old:
+                current[key] = old[key]
         defer = claude_incomplete and any(s.app == "claude-code" for s in self.sources.values())
         # An initial scan can miss edits between midnight and the scheduler run. These
         # pre-baseline writes can only be recovered from the restored transcripts.
@@ -201,6 +207,10 @@ class MemoryHistory:
                     # an edit alone cannot distinguish a creation from an overwrite.
                     rows[day][key] = _change(file, "changed", evidence)
 
+        # A junction at changes/ or <year>/ can redirect writes even under a safe data root.
+        parents = {destination / "changes" / str(d.year) for d in self.dates}
+        for source in self.sources.values():
+            protect_memory(source, [destination, *parents], context.paths)
         result: dict[date, list[Row]] = defaultdict(list)
         for day in sorted(self.dates):
             for app in sorted({source.app for source in self.sources.values()}):

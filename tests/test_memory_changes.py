@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -14,9 +15,11 @@ from archive_fixtures import tree
 from test_ai_dailies import DAY, NOTE, NOW, S1, S2, S3, configure, read_note, record, result, use, write_transcript
 from test_ai_daily_generation import offline
 
+from tkn_genai_chat_note import ai_dailies
 from tkn_genai_chat_note.ai_dailies import build_ai_dailies
 from tkn_genai_chat_note.ai_daily_context import previous_carry_texts
 from tkn_genai_chat_note.ai_dream_input import CITATION
+from tkn_genai_chat_note.chat_sources import OpenSource, SourceReadError
 from tkn_genai_chat_note.config import load_app_config
 from tkn_genai_chat_note.memory_changes import HEADING
 from tkn_genai_chat_note.runtime import PipelineError
@@ -44,11 +47,11 @@ def setup(root, *, separate=False, ai=False):
     return config, vault
 
 
-def write(path, text=BODY, when=None):
+def write(path, text=BODY, when=NOW - timedelta(days=10)):
+    # Keep synthetic files on the build's clock, independently of the machine's date.
     path.parent.mkdir(exist_ok=True, parents=True)
     path.write_text(text, encoding="utf8")
-    if when:
-        os.utime(path, (when.timestamp(), when.timestamp()))
+    os.utime(path, (when.timestamp(), when.timestamp()))
 
 
 def changes(root, day=DAY, app="codex"):
@@ -402,3 +405,124 @@ def test_memory_destination_under_junction_is_protected(tmp_path):
     finally:
         junction.rmdir()
     assert not (linked / "memory").exists()
+
+
+@pytest.mark.parametrize("during_load", [True, False])
+def test_changes_after_scan_boundary_wait_for_next_build(tmp_path, monkeypatch, during_load):
+    config, _ = setup(tmp_path)
+    root = Path.home() / "personal"
+    write(root / "existing.md")
+    write(root / "deleted.md")
+    build_ai_dailies(config, dry_run=False, now=NOW - timedelta(days=1))
+    snapshot = tmp_path / DATA / "snapshot.json"
+    before = json.loads(snapshot.read_bytes())["files"]
+
+    def update():
+        write(root / "existing.md", "new content", NOW + timedelta(seconds=1))
+        write(root / "new.md", "new", NOW + timedelta(seconds=1))
+
+    if during_load:
+        load = ai_dailies.load_conversations
+
+        def slow_load(*args, **kwargs):
+            update()
+            (root / "deleted.md").unlink()
+            return load(*args, **kwargs)
+
+        monkeypatch.setattr(ai_dailies, "load_conversations", slow_load)
+    else:
+        update()  # The scan itself sees files newer than its cutoff.
+    build_ai_dailies(config, dry_run=False, now=NOW)
+    assert changes(tmp_path) == []
+    assert json.loads(snapshot.read_bytes())["files"] == before
+    monkeypatch.undo()
+    build_ai_dailies(config, dry_run=False, now=NOW + timedelta(days=1))
+    expected = {"existing.md": "modified", "new.md": "added"}
+    if during_load:
+        expected["deleted.md"] = "deleted"
+    assert {Path(r["path"]).name: r["kind"] for r in changes(tmp_path, DAY + timedelta(days=1))} == expected
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows directory junction")
+@pytest.mark.parametrize("relative", ["changes", "changes/2026"])
+def test_change_record_parent_cannot_point_to_memory(tmp_path, relative):
+    config, _ = setup(tmp_path)
+    target = Path.home() / "personal"
+    junction = tmp_path / DATA / relative
+    junction.parent.mkdir(parents=True)
+    subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(junction), str(target)],
+                   check=True, capture_output=True)
+    try:
+        with pytest.raises(PipelineError, match="memory source"):
+            build_ai_dailies(config, dry_run=False, now=NOW)
+    finally:
+        junction.rmdir()
+    assert not list(target.iterdir())
+    assert not (tmp_path / DATA / "snapshot.json").exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows directory junction")
+def test_literal_component_below_glob_must_not_follow_junction(tmp_path):
+    config, _ = setup(tmp_path)
+    outside = tmp_path / "elsewhere"
+    write(outside / "private.md")
+    junction = tmp_path / "claude/projects/other/memory"
+    junction.parent.mkdir()
+    subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(junction), str(outside)],
+                   check=True, capture_output=True)
+    try:
+        build_ai_dailies(config, dry_run=False, now=NOW)
+        snapshot = tmp_path / DATA / "snapshot.json"
+        assert json.loads(snapshot.read_bytes())["files"] == {}
+        # An explicitly configured root may itself be a junction.
+        config.memory_sources["project"].root = junction
+        build_ai_dailies(config, dry_run=False, now=NOW)
+        assert len(json.loads(snapshot.read_bytes())["files"]) == 1
+    finally:
+        junction.rmdir()
+
+
+@pytest.mark.parametrize("claude_memory", [True, False])
+def test_broken_older_log_does_not_block_diary_rebuild(tmp_path, monkeypatch, claude_memory):
+    config, vault = setup(tmp_path)
+    if not claude_memory:
+        del config.memory_sources["project"]
+    build_ai_dailies(config, dry_run=False, now=NOW - timedelta(days=5))
+    build_ai_dailies(config.model_copy(update={"memory_sources": {}}), dry_run=False, now=NOW)
+    write_transcript(tmp_path, S2, [record("user", "new", S2, "C:\\work", "2026-11-04T05:00:00Z")])
+    write_transcript(tmp_path, S3, [record("user", "old", S3, "C:\\work", "2026-11-01T05:00:00Z")])
+    old = tmp_path / "claude/projects/C--work" / f"{S3}.jsonl"
+    stamp = (NOW - timedelta(days=4)).timestamp()
+    os.utime(old, (stamp, stamp))
+    reads = []
+    original = OpenSource.read
+
+    def broken(source, log):
+        if S3 in log.relative_path:
+            reads.append(log.relative_path)
+            raise SourceReadError("older log unavailable")
+        return original(source, log)
+
+    monkeypatch.setattr(OpenSource, "read", broken)
+    report = build_ai_dailies(config, dry_run=False, now=NOW)
+    assert report["days"][0]["note"] == "rebuilt" and S2 in read_note(vault)
+    assert not report["incompleteInputs"] and report["unreadableFiles"] == []
+    metrics = json.loads(Path(report["days"][0]["metricsPath"]).read_bytes())
+    assert len(metrics["conversations"]) == 2
+    assert bool(reads) == claude_memory
+    if claude_memory:
+        assert not (tmp_path / DATA / f"changes/2026/{DAY}-claude-code.json").exists()
+        assert "deferredClaude" in json.loads((tmp_path / DATA / "snapshot.json").read_bytes())
+    assert changes(tmp_path) == []
+
+
+def test_invalid_yaml_calendar_date_keeps_hash_and_falls_back_to_file_name(tmp_path):
+    config, vault = setup(tmp_path)
+    build_ai_dailies(config, dry_run=False, now=NOW - timedelta(days=1))
+    file = Path.home() / "personal/calendar.md"
+    write(file, "---\nname: ignored\ndescription: 2026-02-30\n---\n" + BODY, NOW - timedelta(hours=9))
+    build_ai_dailies(config, dry_run=False, now=NOW)
+    item, = json.loads((tmp_path / DATA / "snapshot.json").read_bytes())["files"].values()
+    assert item["sha256"] == hashlib.sha256(file.read_bytes()).hexdigest()
+    assert item["name"] == item["description"] == item["type"] == ""
+    assert "足した「calendar.md」" in read_note(vault)
