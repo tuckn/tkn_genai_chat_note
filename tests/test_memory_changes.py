@@ -20,6 +20,7 @@ from tkn_genai_chat_note.ai_dailies import build_ai_dailies
 from tkn_genai_chat_note.ai_daily_context import previous_carry_texts
 from tkn_genai_chat_note.ai_dream_input import CITATION
 from tkn_genai_chat_note.chat_sources import OpenSource, SourceReadError
+from tkn_genai_chat_note.cli import main
 from tkn_genai_chat_note.config import load_app_config
 from tkn_genai_chat_note.memory_changes import HEADING
 from tkn_genai_chat_note.runtime import PipelineError
@@ -513,7 +514,111 @@ def test_broken_older_log_does_not_block_diary_rebuild(tmp_path, monkeypatch, cl
     if claude_memory:
         assert not (tmp_path / DATA / f"changes/2026/{DAY}-claude-code.json").exists()
         assert "deferredClaude" in json.loads((tmp_path / DATA / "snapshot.json").read_bytes())
+        assert not report["complete"]
+        pending = report["memoryDeferred"]
+        assert pending == json.loads(Path(report["reportPath"]).read_bytes())["memoryDeferred"]
+        assert pending["app"] == "claude-code"
+        assert pending["dates"] == [str(DAY - timedelta(days=i)) for i in reversed(range(5))]
+        assert pending["reason"] == "1 conversation files could not be read"
+        issue, = pending["unreadableFiles"]
+        assert issue["source"] == "claude" and S3 in issue["relativePath"]
+        assert "older log unavailable" in issue["detail"]
+        monkeypatch.setattr(ai_dailies, "build_ai_dailies", lambda *a, **kw: build_ai_dailies(*a, now=NOW, **kw))
+        assert main(["--config", str(tmp_path / "config.yaml"), "ai-dailies", "build", "--no-ai"]) == 2
+        monkeypatch.setattr(OpenSource, "read", original)
+        recovered = build_ai_dailies(config, dry_run=False, now=NOW)
+        assert recovered["complete"] and "memoryDeferred" not in recovered
+        assert changes(tmp_path, DAY, "claude-code") == []
+    else:
+        assert report["complete"] and "memoryDeferred" not in report
     assert changes(tmp_path) == []
+
+
+@pytest.mark.parametrize("disabled", [False, True])
+def test_gap_without_enabled_claude_chat_source(tmp_path, disabled, monkeypatch):
+    _, vault = setup(tmp_path)
+    path = tmp_path / "config.yaml"
+    doc = yaml.safe_load(path.read_bytes())
+    doc["chat_sources"] = {"local": {"app": "codex", "source_id": "pc", "root": str(tmp_path / "codex")}}
+    if disabled:
+        doc["chat_sources"]["claude"] = {"app": "claude-code", "source_id": "pc", "enabled": False}
+    write(path, yaml.safe_dump(doc))
+    config = load_app_config(explicit_path=path, cwd=tmp_path)
+    write(tmp_path / "codex/sessions/2026/11/04" / f"rollout-2026-11-04T02-00-00-{S2}.jsonl",
+          json.dumps({"type": "session_meta", "timestamp": "2026-11-04T02:00:00Z",
+                      "payload": {"id": S2, "cwd": "C:/demo", "originator": "codex_cli_rs"}}) + "\n"
+          + json.dumps({"type": "response_item", "timestamp": "2026-11-04T02:00:01Z",
+                        "payload": {"type": "message", "role": "user",
+                                    "content": [{"type": "input_text", "text": "Check the report"}]}}) + "\n",
+          NOW - timedelta(hours=10))
+    build_ai_dailies(config, dry_run=False, now=NOW - timedelta(days=3))
+    write(tmp_path / CLAUDE / "one.md", HEADER + BODY, NOW - timedelta(hours=10))
+    load = ai_dailies.load_conversations
+
+    def diary_only(cfg, *args):
+        assert "local" in cfg.chat_sources
+        return load(cfg, *args)
+
+    monkeypatch.setattr(ai_dailies, "load_conversations", diary_only)
+    report = build_ai_dailies(config, dry_run=False, now=NOW)
+    assert report["complete"] and "memoryDeferred" not in report
+    assert S2 in read_note(vault) and "Claude Code 足した「UniqueName」" in read_note(vault)
+    row, = changes(tmp_path, DAY, "claude-code")
+    assert row["kind"] == "added" and row["evidence"] == []
+    build_ai_dailies(config, dry_run=False, now=NOW + timedelta(days=1))
+    assert changes(tmp_path, DAY + timedelta(days=1), "claude-code") == []
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_edit_before_cutoff_survives_later_sync_timestamp(tmp_path, existing):
+    config, vault = setup(tmp_path)
+    file = tmp_path / CLAUDE / "synced.md"
+    if existing:
+        write(file, "original")
+    build_ai_dailies(config, dry_run=False, now=NOW - timedelta(days=1))
+    transcript(tmp_path, [(file, False), (file, False)])
+    write(file, HEADER + BODY, NOW + timedelta(hours=2))
+    build_ai_dailies(config, dry_run=False, now=NOW)
+    row, = changes(tmp_path, DAY, "claude-code")
+    assert row["kind"] == "changed" and row["path"] == str(file)
+    assert len({e["evidenceId"] for e in row["evidence"] if e["sessionId"] == S1}) == 2
+    assert f"（Claude Code {S1}）" in read_note(vault).split(HEADING)[1]
+    # Even another unstable scan and a rotated transcript must not move the edit to sync day.
+    (tmp_path / "claude/projects/C--work" / f"{S1}.jsonl").unlink()
+    build_ai_dailies(config, dry_run=False, now=NOW + timedelta(hours=1))
+    build_ai_dailies(config, dry_run=False, now=NOW + timedelta(days=1))
+    assert changes(tmp_path, DAY, "claude-code") == [row]
+    assert changes(tmp_path, DAY + timedelta(days=1), "claude-code") == []
+    write(file, "later change", NOW + timedelta(days=1, hours=1))
+    build_ai_dailies(config, dry_run=False, now=NOW + timedelta(days=2))
+    later, = changes(tmp_path, DAY + timedelta(days=2), "claude-code")
+    assert later["kind"] == "modified" and later["evidence"] == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows directory junction")
+def test_pending_edit_under_linked_root_keeps_evidence_until_hash_is_stable(tmp_path):
+    config, _ = setup(tmp_path)
+    junction = tmp_path / "linked"
+    subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(junction), str(tmp_path / CLAUDE)],
+                   check=True, capture_output=True)
+    try:
+        config.memory_sources["project"].root = junction
+        build_ai_dailies(config, dry_run=False, now=NOW - timedelta(days=1))
+        file = junction / "early.md"
+        stamp = "2026-11-04T16:00:00Z"  # 01:00 local time, still an open date at the scan.
+        write_transcript(tmp_path, S1, [use("x", "Write", {"file_path": str(file)}, S1, "C:\\work", stamp),
+                                        result("x", "ok", S1, "C:\\work", stamp)])
+        write(file, HEADER + BODY, NOW + timedelta(days=1, minutes=1))
+        build_ai_dailies(config, dry_run=False, now=NOW)
+        (tmp_path / "claude/projects/C--work" / f"{S1}.jsonl").unlink()
+        build_ai_dailies(config, dry_run=False, now=NOW + timedelta(days=2))
+        row, = changes(tmp_path, DAY + timedelta(days=1), "claude-code")
+        assert row["kind"] == "added" and row["name"] == "UniqueName"
+        assert row["evidence"][0]["sessionId"] == S1
+        assert changes(tmp_path, DAY + timedelta(days=2), "claude-code") == []
+        assert "unobservedWrites" not in json.loads((tmp_path / DATA / "snapshot.json").read_bytes())
+    finally:
+        junction.rmdir()
 
 
 def test_invalid_yaml_calendar_date_keeps_hash_and_falls_back_to_file_name(tmp_path):

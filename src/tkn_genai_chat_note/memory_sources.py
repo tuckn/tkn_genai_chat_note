@@ -122,9 +122,9 @@ def header(path: Path, observed: datetime) -> dict[str, str] | None:
 
 
 def scan(sources: dict[str, MemorySourceSettings], paths: PathText,
-         observed: datetime) -> dict[str, dict[str, Any] | None]:
-    """A present but unstable or post-cutoff file is neither a deletion nor a new baseline."""
-    files: dict[str, dict[str, Any] | None] = {}
+         observed: datetime) -> dict[str, dict[str, Any]]:
+    """Keep the log-facing path even when an unstable file has no usable fingerprint."""
+    files: dict[str, dict[str, Any]] = {}
     for name, source in sources.items():
         for root in roots(source):
             for path in sorted(_files(source, root)):
@@ -135,8 +135,7 @@ def scan(sources: dict[str, MemorySourceSettings], paths: PathText,
                     fields = header(path, observed)
                 except FileNotFoundError:
                     fields = None  # Removed between enumeration and open. Retry next scan.
-                files[key] = (None if fields is None else
-                              {"source": name, "app": source.app, "path": str(path), **fields})
+                files[key] = {"source": name, "app": source.app, "path": str(path), **(fields or {})}
     return files
 
 

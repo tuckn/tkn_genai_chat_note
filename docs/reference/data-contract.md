@@ -163,6 +163,12 @@ when it is disabled). It calls no generative AI.
     `deferredClaude` field retains dates, initial baseline times, observed deltas with their time
     intervals and earlier pending rows until the next successful reconciliation. Codex records
     remain independent. A dry run never consumes retained work.
+    When a file changes during a scan or has a timestamp past the cutoff, keep its prior hash.
+    A successful Claude edit already seen in the transcript still counts as `changed` on the
+    edit date. Optional `unobservedWrites` maps the file key to its source and those dates.
+    The next stable comparison consumes them (as `writeDates` on a queued delta), so a later
+    sync timestamp does not add a second entry. Without an enabled Claude chat source, use
+    file differences alone and skip the extended transcript lookup.
   - `changes/<YYYY>/<YYYY-MM-DD>-<app>.json` is immutable once written, including empty days.
     Fields are `date`, `app`, `schemaVersion` and the full `changes` array. Each row contains `source`,
     `app`, `path`, `name`, `description`, `type`, `project`, `kind` (added, modified, deleted or changed)
@@ -190,6 +196,11 @@ when it is disabled). It calls no generative AI.
   and validation results are stored by date in the run folder. Counts include confirmed corrections
   and the number still unchecked. Reports include call counts, cache hits, token usage and discarded
   items, evidence, quotes and Actions. Usage journals live under `<state_root>/ai-dailies/usage/<runId>/`.
+  Top-level `unreadableFiles` and `incompleteInputs` describe the diary window. If Claude
+  transcript failures prevent memory records from being finalized, `memoryDeferred` gives
+  the `app`, unpublished `dates`, `reason` and `unreadableFiles` for that lookup. The run
+  reports `complete: false` and exits with code 2. Failures confined to this wider window
+  do not block diary rebuilds or count updates. Successful retries omit `memoryDeferred`.
   Each validated extraction and its per-day run report record `discardedAsChangelog`,
   `falsePositiveCorrections`, `carryoverStatuses` and `correctionVerdicts` with canonical evidence IDs.
   Verdicts are `confirmed`, `false_positive` or `insufficient`. The existing boolean

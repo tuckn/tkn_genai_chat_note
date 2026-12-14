@@ -496,18 +496,25 @@ def _build(config: AppConfig, dates: list[date], now: datetime, paths: PathText,
         if requested_agents is not None else incomplete_inputs(loaded)
     )
     changes: dict[date, list[dict[str, Any]]] = {}
+    memory_deferred = None
     if history:
         # A gap or a retry may need older Claude transcripts. Keep their failures, duplicate
         # selection and subagent grouping out of the diary's normal input window.
         evidence = loaded
-        if history.start < dates[0] and any(s.app == "claude-code" for s in history.sources.values()):
-            claude = {k: s for k, s in config.chat_sources.items() if s.app == "claude-code"}
+        claude = {k: s for k, s in config.chat_sources.items() if s.enabled and s.app == "claude-code"}
+        if claude and history.start < dates[0] and any(s.app == "claude-code" for s in history.sources.values()):
             evidence = load_conversations(config.model_copy(update={"chat_sources": claude}),
                                           context, files_since(config, history.start))
+        reason = incomplete_inputs(evidence, app="claude-code", source_apps=source_apps)
         changes = history.collect(
             evidence.conversations.values(), context, run_root if dry_run else None,
-            claude_incomplete=bool(incomplete_inputs(evidence, app="claude-code", source_apps=source_apps)),
+            claude_incomplete=bool(reason),
         )
+        if history.deferred_dates:
+            memory_deferred = {
+                "app": "claude-code", "dates": history.deferred_dates, "reason": reason,
+                "unreadableFiles": [item for item in evidence.unreadable if item["source"] in claude],
+            }
     results: list[dict[str, Any]] = []
     profile = DailyProfile.load(config.processes.ai_dailies.language) if use_ai else None
     runners: dict[str, tuple[InferenceConfig, ApiClient | None]] = {}
@@ -622,7 +629,9 @@ def _build(config: AppConfig, dates: list[date], now: datetime, paths: PathText,
     counts: dict[str, int] = {}
     for item in results:
         counts[item["note"]] = counts.get(item["note"], 0) + 1
-    complete = not any(item["note"] in {"error", "deferred"} or item.get("omittedAdditions") for item in results)
+    complete = memory_deferred is None and not any(
+        item["note"] in {"error", "deferred"} or item.get("omittedAdditions") for item in results
+    )
     stats = {k: sum(item.get(k, 0) for item in results) for k in ("modelCalls", "cacheHits", *COUNTS)}
     report = {
         "schemaVersion": REPORT_SCHEMA_VERSION, "runId": run_id, "dryRun": dry_run,
@@ -634,6 +643,7 @@ def _build(config: AppConfig, dates: list[date], now: datetime, paths: PathText,
         "digests": dict(loaded.digest_status),
         "readFrom": {location: loaded.read_from.get(location, 0) for location in ("app", "archive")},
         "unreadableFiles": loaded.unreadable, "incompleteInputs": incomplete,
+        **({"memoryDeferred": memory_deferred} if memory_deferred else {}),
         "orphanSubagents": loaded.orphan_subagents, "actionCount": len(actions), "actionIssues": action_issues,
     }
     atomic_write_json(run_root / "report.json", report)

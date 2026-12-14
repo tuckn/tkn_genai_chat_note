@@ -63,6 +63,8 @@ def _references(edits: list[Row]) -> list[Row]:
 def _merge(previous: Row | None, change: Row) -> Row:
     """Combine successive observations of a still-open date, keeping its original addition."""
     if previous:
+        if not change["evidence"]:
+            change["evidence"] = previous["evidence"]
         if previous["kind"] == "added" and change["kind"] == "modified":
             change["kind"] = "added"
         elif previous["kind"] == "deleted" and change["kind"] == "added":
@@ -75,10 +77,11 @@ def _delta_date(delta: Row, edits: dict[date, list[Row]]) -> date:
     previous = datetime.fromisoformat(delta["previous"])
     observed = datetime.fromisoformat(delta["observedAt"])
     if delta["kind"] != "deleted":
-        writes = sorted(day for day, events in edits.items()
-                        if any(previous < event["time"] <= observed for event in events))
+        writes = {day for day, events in edits.items()
+                  if any(previous < event["time"] <= observed for event in events)}
+        writes.update(date.fromisoformat(day) for day in delta.get("writeDates", []))
         if writes:
-            return writes[0] if delta["kind"] == "added" else writes[-1]
+            return min(writes) if delta["kind"] == "added" else max(writes)
         modified = datetime.fromisoformat(delta["file"]["modifiedAt"])
         if previous < modified <= observed:
             return modified.date()
@@ -93,6 +96,7 @@ class MemoryHistory:
         self.sources = config.memory_sources
         self.now = now
         self.dates = set(dates)
+        self.deferred_dates: list[str] = []
         self.snapshot = _read(self.root / "snapshot.json")
         self.retry = (self.snapshot or {}).get("deferredClaude", {})
         self.dates.update(date.fromisoformat(d) for d in self.retry.get("dates", []))
@@ -151,10 +155,13 @@ class MemoryHistory:
         # Changing a filter or adding a source is not a mass edit of its contents.
         stable = {n for n, s in settings.items() if prior.get("sources", {}).get(n) == s}
         old = {k: f for k, f in prior.get("files", {}).items() if f["source"] in stable}
-        current = {k: f for k, f in self.observation.items() if f is not None}
-        for key, observed in self.observation.items():
-            if observed is None and key in old:
-                current[key] = old[key]
+        unstable = {k for k, f in self.observation.items() if "sha256" not in f}
+        current = {k: f for k, f in self.observation.items() if k not in unstable}
+        current.update({k: old[k] for k in unstable if k in old})
+        # A successful edit can be dated before a stable hash is available. Keep its
+        # dates across repeated skips, even if the transcript rotates in the meantime.
+        writes = {k: v for k, v in prior.get("unobservedWrites", {}).items() if v["source"] in stable}
+        waiting = {k: writes[k] for k in unstable if k in writes}
         defer = claude_incomplete and any(s.app == "claude-code" for s in self.sources.values())
         # An initial scan can miss edits between midnight and the scheduler run. These
         # pre-baseline writes can only be recovered from the restored transcripts.
@@ -167,7 +174,7 @@ class MemoryHistory:
         deltas: dict[str, list[Row]] = defaultdict(list, self.retry.get("deltas", {}))
         files = {key: entries[-1]["file"] for key, entries in deltas.items()}
         files.update(old)
-        files.update(current)
+        files.update(self.observation)
         edits = self._edits(conversations, context, files)
         rows: dict[date, dict[str, Row]] = defaultdict(dict)
         for stamp, pending in self.retry.get("pending", {}).items():
@@ -182,14 +189,28 @@ class MemoryHistory:
             by_day = edits.get(key, {})
             for evidence in by_day.values():
                 evidence.sort(key=lambda e: (e["time"], e["evidenceId"]))
+            if key in unstable:
+                for day, events in by_day.items():
+                    if self.previous and file["source"] in stable and events[-1]["time"] <= self.previous:
+                        continue
+                    # The transcript proves a write, but the old hash cannot establish
+                    # addition vs modification. Publish the references on the edit day.
+                    if key in rows[day]:
+                        rows[day][key]["evidence"] = _references(events)
+                    else:
+                        rows[day][key] = _change(file, "changed", events)
+                    held = waiting.setdefault(key, {"source": file["source"], "dates": []})
+                    held["dates"] = sorted(set(held["dates"]) | {day.isoformat()})
             before, after = old.get(key), current.get(key)
             delta = (file["source"] in stable and
                      (before or {}).get("sha256") != (after or {}).get("sha256"))
             if delta:
                 assert self.previous
                 kind = "deleted" if not after else "added" if not before else "modified"
+                # A later sync timestamp must not count an already cited write again.
                 deltas[key].append({"file": file, "kind": kind, "previous": self.previous.isoformat(),
-                                    "observedAt": self.now.isoformat()})
+                                    "observedAt": self.now.isoformat(),
+                                    "writeDates": writes.get(key, {}).get("dates", [])})
             if defer and file["app"] == "claude-code":
                 continue
             for observation in deltas.get(key, []):
@@ -217,6 +238,7 @@ class MemoryHistory:
                 relative = Path("changes") / str(day.year) / f"{day}-{app}.json"
                 record = _read(self.root / relative)
                 if defer and app == "claude-code" and record is None:
+                    self.deferred_dates.append(day.isoformat())
                     continue
                 frozen = record is not None
                 if record is None:
@@ -229,6 +251,8 @@ class MemoryHistory:
             "schemaVersion": VERSION, "observedAt": self.now.isoformat(), "sources": settings,
             "files": current, "pending": rows[today],
         }
+        if waiting:
+            snapshot["unobservedWrites"] = waiting
         if defer:
             snapshot["deferredClaude"] = {
                 "dates": sorted(day.isoformat() for day in self.dates),

@@ -414,7 +414,12 @@ def _run(args: argparse.Namespace, pending: list[dict[str, Any]], targets: dict[
             LOGGER.info("%s: %s (%s conversations)%s", label, day["note"], day["conversations"],
                         f"; {day['reason']}" if day.get("reason") else "")
         if not result["complete"]:
-            LOGGER.warning("ai-dailies build: %s; see the per-day status in the report. Exit code: 2", counts)
+            if memory_deferred := result.get("memoryDeferred"):
+                LOGGER.warning("ai-dailies build: %s; memory reconciliation deferred for %s (%s): %s. "
+                               "See %s. Exit code: 2", counts, memory_deferred["app"],
+                               ", ".join(memory_deferred["dates"]), memory_deferred["reason"], result["reportPath"])
+            else:
+                LOGGER.warning("ai-dailies build: %s; see the per-day status in the report. Exit code: 2", counts)
             return 2
         log_success(LOGGER, "ai-dailies build: %s", counts)
         LOGGER.info("Report: %s", result["reportPath"])
