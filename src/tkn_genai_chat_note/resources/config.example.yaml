@@ -150,11 +150,10 @@ processes:
     max_candidates: 5
     max_drilldown_requests: 5
     max_drilldown_chars: 8000
-    write_proposals: true
-    stale_proposal_days: 30
+    retire_after_weeks: 8  # Only open facts and tendencies without new evidence.
     max_pending_proposals: 10
     zero_adoption_weeks_alert: 4
-# Weekly builds can publish task proposals in existing Actions.
+# Weekly builds never change Actions. Enable the memory folder to keep separate notes.
 vault:
   root: null  # C:/path/to/vault
   actions:
@@ -173,7 +172,6 @@ vault:
       in_progress: [InProgress]
       not_started: [NotStarted]
       closed: [Completed, Done, Closed]
-    proposal_block: {callout: ai-proposal, heading: 未確認の差分案, position: body-start, max_items: 5}
     sections:
       tasks: '^#{2,6}\s+(?:\d+\.\s*)?(?:Gaps\s*&\s*Actions|Tasks)\b'
       notes: '^#{2,6}\s+(?:\d+\.\s*)?(?:Notes|Log)\b'  # Headings of the sections with record lines; every match is read.
@@ -187,8 +185,11 @@ vault:
   dailies:  # The person's Daily (one note per date): only linked from the AI's diary, never written.
     dir: dailies/{date:%Y}
     filename: "{date:%Y%m%d}.md"
+  # ai_memories: {dir: fleeting/aiMemories}  # Omit for weekly notes only.
   dreams:
-    target_action: null  # Stem, file name or Vault-relative path of the Action for instruction/self-note tasks.
+    # Only enable if the model may receive Markdown from verified project folders.
+    project_files: []  # e.g. ["AGENTS.md", "CLAUDE.md", "README.md", "docs/**/*.md"]
+    reference_files: []  # e.g. ["~/.codex/AGENTS.md", "~/.claude/skills/*/SKILL.md", "C:/path/to/docs/*.md"]
     self_notes: []       # For example ["profile/**/*.md"].
   review_status: {key: reviewStatus, unreviewed: unreviewed, accepted: accepted}
   instruction_files: ["**/AGENTS.md", "**/CLAUDE.md", "**/SKILL.md", "**/*Spec*.md", "specs/**/*.md"]

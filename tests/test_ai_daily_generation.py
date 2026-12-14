@@ -301,14 +301,15 @@ def test_repair_and_failure_do_not_publish_partial_notes(tmp_path, monkeypatch, 
 def test_chained_context_is_date_scoped_and_only_contains_selected_sections(tmp_path, monkeypatch, dry_run):
     path, vault = setup(tmp_path)
     doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-    doc["vault"]["ai_dreams"] = {}
+    doc["vault"]["ai_memories"] = {"dir": "memories"}
     path.write_text(yaml.safe_dump(doc), encoding="utf-8")
     config = load_app_config(explicit_path=path, cwd=tmp_path)
     dreams = vault / "ai-dreams/2026"
     dreams.mkdir(parents=True)
-    for week in (40, 44, 46):
-        (dreams / f"2026-W{week} AI.md").write_text(
-            f"## 残すべき学びの候補\n### 候補{week}\n詳細は不要\n## 他の節\n### 対象外\n", encoding="utf-8")
+    (vault / "memories").mkdir()
+    (vault / "memories/AI Memory Index.md").write_text(
+        "## candidate\n- [[link|候補44]] 詳細は不要（2026-W44）\n- [[late|候補46]] 後日（2026-W46）\n"
+        "## fact\n- [[fact|候補40]] 対象外（2026-W40）\n", encoding="utf-8")
     action = vault / "notes/actions/2026" / f"{ACTION}.md"
     with action.open("a", encoding="utf-8") as f:
         f.write("## Goal\n目標1\n目標2\n目標3\n目標4\n## Log\n" + "\n".join(f"ログ{i}" for i in range(8)))
@@ -639,14 +640,14 @@ def test_codex_review_regressions(tmp_path, monkeypatch):
     })
     assert f"Claude Code {S1}" in line and f"Codex {S2}" in line
 
-    # P3: Bulleted dream candidates under `## 残すべき学びの候補` are read.
+    # P3: Only candidate/tendency titles in the memory index are read.
     path, vault = setup(tmp_path)
     doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-    doc["vault"]["ai_dreams"] = {"dir": "ai-dreams/{isoyear}", "filename": "{isoyear}-W{isoweek:02d} AI.md"}
+    doc["vault"]["ai_memories"] = {"dir": "memories"}
     path.write_text(yaml.safe_dump(doc), encoding="utf-8")
-    dream = vault / "ai-dreams/2026/2026-W44 AI.md"
+    dream = vault / "memories/AI Memory Index.md"
     dream.parent.mkdir(parents=True)
-    dream.write_text("## 残すべき学びの候補\n\n- AGENTS.mdに事前確認手順を足す\n", encoding="utf-8")
+    dream.write_text("## tendency\n- [[ref|AGENTS.mdに事前確認手順を足す]] 内容（2026-W44）\n", encoding="utf-8")
     config = load_app_config(explicit_path=path, cwd=tmp_path)
     assert "AGENTS.mdに事前確認手順を足す" in dream_headings(config.vault, DAY)
 
@@ -875,13 +876,14 @@ def test_multiday_run_keeps_saved_previous_note_when_previous_day_has_no_convers
 def test_retroactive_diary_excludes_same_week_dreams_and_future_action_logs(tmp_path, monkeypatch):
     path, vault = setup(tmp_path)
     doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-    doc["vault"]["ai_dreams"] = {}
+    doc["vault"]["ai_memories"] = {"dir": "memories"}
     path.write_text(yaml.safe_dump(doc), encoding="utf-8")
     dreams = vault / "ai-dreams/2026"
     dreams.mkdir(parents=True)
     # DAY is 2026-11-04 (Wednesday of 2026-W45). W44 closed 2026-11-01; W45 closes 2026-11-08.
-    (dreams / "2026-W44 AI.md").write_text("## 残すべき学びの候補\n### 候補44\n", encoding="utf-8")
-    (dreams / "2026-W45 AI.md").write_text("## 残すべき学びの候補\n### 候補45\n", encoding="utf-8")
+    (vault / "memories").mkdir()
+    (vault / "memories/AI Memory Index.md").write_text(
+        "## candidate\n- [[a|候補44]] 概要（2026-W44）\n- [[b|候補45]] 概要（2026-W45）\n", encoding="utf-8")
     action = vault / "notes/actions/2026" / f"{ACTION}.md"
     with action.open("a", encoding="utf-8") as f:
         f.write(

@@ -183,7 +183,7 @@ def build_parser() -> argparse.ArgumentParser:
     weekly.add_argument("--weeks", type=int, default=1, help="Number of consecutive weeks, 1 to 53")
     weekly.add_argument("--dry-run", action="store_true", help="Write previews under processes.state_root")
     weekly.add_argument("--no-cache", action="store_true", help="Generate fresh responses")
-    weekly.add_argument("--no-proposals", action="store_true", help="Skip Action judgments and proposal blocks")
+    weekly.add_argument("--no-memories", "--no-proposals", action="store_true", help="Build the weekly note only")
     weekly.add_argument("--no-raw-drilldown", action="store_true", help="Skip the second evidence pass")
     usage_report = commands.add_parser("build-report", help="Build an offline token usage and reference-cost report")
     usage_report.add_argument("--dry-run", action="store_true", help="Aggregate without writing or opening")
@@ -428,7 +428,7 @@ def _run(args: argparse.Namespace, pending: list[dict[str, Any]], targets: dict[
         from .ai_dreams import build_ai_dreams
 
         result = build_ai_dreams(config, week=args.week, weeks=args.weeks, dry_run=args.dry_run,
-                                 no_cache=args.no_cache, no_proposals=args.no_proposals,
+                                 no_cache=args.no_cache, no_memories=args.no_memories,
                                  no_raw_drilldown=args.no_raw_drilldown)
         save(result)
         LOGGER.info("Weekly reflections: %s. Report: %s", result["notes"], result["reportPath"])

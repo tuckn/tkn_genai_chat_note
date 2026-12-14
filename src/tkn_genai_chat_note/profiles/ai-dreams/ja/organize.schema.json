@@ -1,0 +1,150 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "inventory": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "conflict",
+              "inference",
+              "already",
+              "action-gap",
+              "app-only",
+              "share"
+            ],
+            "description": "先に該当する順。矛盾・依存先の廃止・異内容の古い写し、未確認の本人像の一般化、AIの判断や操作を変える要点が既載（例・コマンドの細部や経緯の欠落は許容）、確認したActionで記録欠落、AIアプリ固有のツール・拡張・公開や共有・保存場所・障害、行動の差が残るか照合しても決められない場合は共有。同一本文は代表と同区分。"
+          },
+          "reason": {
+            "type": "string",
+            "description": "確認範囲と判定理由。まず正本で行動の違いを照合。share は既載部分と、欠けている行動または未確認部分を区別する。"
+          },
+          "destination": {
+            "type": "string",
+            "description": "share の配り先案は必須。"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "照合したR番号。already は行動を決める規則の確認先（Action単独はrecordOnlyのみ）。action-gap は実際に確認したAction。conflict は正本R番号、olderThan の新版F番号または依存先消滅を示す自身のF番号。"
+          },
+          "recordOnly": {
+            "type": "boolean",
+            "description": "本人の単一作業の決定・経過だけで、次も使える知識が一つもないときだけtrue。"
+          }
+        },
+        "required": [
+          "id",
+          "category",
+          "reason",
+          "destination",
+          "evidence",
+          "recordOnly"
+        ]
+      }
+    },
+    "operations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "type": "string",
+            "enum": [
+              "create",
+              "update",
+              "merge",
+              "promote",
+              "retire"
+            ]
+          },
+          "target": {
+            "type": "string"
+          },
+          "mergeFrom": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "candidate",
+              "hypothesis",
+              "tendency",
+              "fact"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "content": {
+            "description": "1件1主題。根拠と同じ確度を保ち、未確認の実測値や件数は補わない。",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "change": {
+            "type": "string"
+          },
+          "destination": {
+            "type": "string"
+          },
+          "diaryIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "chatIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sourceIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "op",
+          "target",
+          "mergeFrom",
+          "kind",
+          "title",
+          "description",
+          "content",
+          "reason",
+          "change",
+          "destination",
+          "diaryIds",
+          "chatIds",
+          "sourceIds"
+        ]
+      }
+    }
+  },
+  "required": [
+    "inventory",
+    "operations"
+  ]
+}

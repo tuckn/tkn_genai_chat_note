@@ -17,7 +17,7 @@ from typing import Any
 
 from .ai_daily_text import redact, redact_value
 from .config import AppConfig
-from .process_settings import AGENT_DISPLAY_NAMES, _has_field
+from .process_settings import AGENT_DISPLAY_NAMES
 from .runtime import PipelineError
 from .vault_actions import ActionNote, _frontmatter, notes_lines
 
@@ -58,6 +58,20 @@ def _pattern(template: str, day: date) -> str:
         elif key == "date":
             result += escape(format(day, spec or ""))
     return result
+
+
+def _dated_filename(template: str) -> bool:
+    # A month/day or day-of-year alone can be unique in this week, but not across years.
+    fields = {part for _, key, spec, _ in Formatter().parse(template) if key == "date"
+              for part in re.findall(r"%[a-zA-Z]", (spec or "%Y%m%d").replace("%%", ""))}
+    return ("%Y" in fields and ("%j" in fields or {"%m", "%d"} <= fields)
+            or {"%G", "%V", "%u"} <= fields)
+
+
+def cited_sources(citations: list[Row], app: str, session_id: str) -> set[str | None]:
+    """Short and qualified citations often refer to the very same session."""
+    sources = {c.get("sourceId") for c in citations if c["app"] == app and c["sessionId"] == session_id}
+    return (sources - {None}) or sources
 
 
 def discover(
@@ -107,7 +121,7 @@ def discover(
                                        "agent": str(agent), "actions": links, "body": body,
                                        "sessionIds": sessions, "citations": sources, "path": relative}))
     counts = Counter(d["stem"].casefold() for d in notes)
-    filename_has_date = _has_field(loc.filename, "date")
+    filename_has_date = _dated_filename(loc.filename)
     for d in notes:
         d["link"] = d["path"][:-3] if (not filename_has_date or counts[d["stem"].casefold()] > 1) else d["stem"]
     return notes

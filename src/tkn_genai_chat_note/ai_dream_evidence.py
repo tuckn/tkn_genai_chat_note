@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections import defaultdict
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Any
 
 from tkn_genai_chat_archiver.view import ArchiveError
@@ -14,64 +14,14 @@ from tkn_genai_chat_search.library import read_claude_code, read_codex
 from .action_links import digest_context
 from .ai_daily_input import compact
 from .ai_daily_text import redact, redact_value
-from .ai_dream_input import Row, WeekMetrics
+from .ai_dream_input import Row, WeekMetrics, cited_sources
 from .chat_sources import LogFile, OpenSource, SourceReadError, conversation_files, open_sources
 from .config import AppConfig
 from .digests import DigestStore, _own_records, build_digest, evidence_id, raw_tool_error
 from .path_text import PathText
-from .vault_actions import normalize_name
 
 Key = tuple[str, str, str]
 RAW_EXCERPT_WINDOW = 1600
-
-
-def active_action_paths(
-    config: AppConfig, now: datetime, *, unreadable: list[str] | None = None
-) -> set[str]:
-    """Actions opened by a chat active in the last hour, irrespective of the reflection's week.
-
-    When `unreadable` is passed, any unread chat source or recent log file is recorded there so
-    callers can defer Action writes rather than assuming no active conversation opened the Action.
-    """
-    active: set[str] = set()
-    if not config.chat_sources:
-        return active
-    context = digest_context(config, PathText(config.path_aliases))
-    store = DigestStore(context, config.cache_root if config.digests.cache else None, read_only=True)
-    since = now - timedelta(hours=1)
-    try:
-        scan = open_sources(config)
-    except (OSError, ValueError, RuntimeError) as exc:
-        if unreadable is not None:
-            unreadable.append(f"chat_sources unreadable: {exc}")
-        return active
-    if unreadable is not None:
-        for skipped in scan.skipped:
-            if skipped.get("reason") != "disabled":
-                unreadable.append(f"{skipped.get('source', 'source')}: {skipped.get('reason', 'unreadable')}")
-    for source in scan.sources:
-        try:
-            logs = list(conversation_files(source, modified_since=since))
-        except (OSError, ArchiveError, SourceReadError) as exc:
-            if unreadable is not None:
-                unreadable.append(f"{source.name}: {exc}")
-            logs = []
-        if unreadable is not None:
-            for note in source.notes:
-                unreadable.append(f"{source.name}: {note.get('reason', 'unreadable')}")
-        for log in logs:
-            digest, status = store.load(source, log)
-            if status.startswith("unreadable"):
-                if unreadable is not None:
-                    unreadable.append(f"{source.name}/{log.relative_path}: {status}")
-                continue
-            session = (digest or {}).get("session") or {}
-            times = [session.get("lastLocalTime"), session.get("updated"),
-                     *(e["timestamp"] for e in session.get("toolEvents", []))]
-            if any(since <= t <= now for value in times if value and (t := context.local(value))):
-                active.update(normalize_name(t["path"]) for t in session["vaultTouches"]
-                              if t["access"] in {"read", "edit"})
-    return active
 
 
 class WeekEvidence:
@@ -224,9 +174,18 @@ class WeekEvidence:
                         if status.startswith("unreadable"):
                             self.warnings.append(f"{sid}: {status}")
                     part = (digest or {}).get("session") or {}
-                    if (part.get("sessionRef", {}).get("sessionId") == key[2]
-                            or (log.kind == "subagent" and part.get("parentSessionId") == key[2])):
+                    ref = part.get("sessionRef", {})
+                    if ref.get("sessionId") == key[2]:
                         sessions.append(part)
+                    elif (log.kind == "subagent" and key[0] == "claude-code"
+                          and part.get("parentSessionId") == key[2]
+                          and (ref.get("app"), ref.get("sourceId")) == key[:2]):
+                        # Keep the child's evidence ID. Only a verified child log can
+                        # supply an alternative parent citation for that exact event.
+                        prefix = f"{key[0]}/{key[1]}/{ref['sessionId']}@"
+                        for row in self._dated(part):
+                            if row["evidenceId"].startswith(prefix):
+                                rows.append({**row, "parentSessionId": key[2]})
                 if not matched_main and expected_shas:
                     for source in self._open_sources():
                         if (source.app, source.source_id) != key[:2]:
@@ -378,19 +337,16 @@ class WeekEvidence:
                 for key, score in stats.scores.most_common(5)]
 
     def excerpts(self, requests: list[Row], diaries: list[Row], limit: int) -> tuple[list[Row], int]:
-        cited: dict[str, set[tuple[str, str | None]]] = defaultdict(set)
-        for diary in diaries:
-            for ref in diary["citations"]:
-                cited[ref["sessionId"]].add((ref["app"], ref.get("sourceId")))
+        citations = [c for diary in diaries for c in diary["citations"]]
         excerpts: list[Row] = []
         refused = 0
         for req in requests:
             sid = req["sessionId"]
-            if sid not in cited:
-                refused += 1
-                continue
-            possible = {(app, src, sid) for app, src in self.enabled
-                        if (app, src) in cited[sid] or (app, None) in cited[sid]}
+            possible = set()
+            for app, src in self.enabled:
+                origins = cited_sources(citations, app, sid)
+                if src in origins or None in origins:
+                    possible.add((app, src, sid))
             keys = sorted(possible.intersection(self.locations) or possible)
             if len(keys) != 1:
                 self.warnings.append(f"{sid}: missing or ambiguous source for diary citation")

@@ -114,11 +114,13 @@ def test_mixed_diaries_two_pass_redaction_and_dry_run_response_cache(tmp_path, m
     assert not any("sk-abcdefgh" in prompt or "送信しない個人ノートの本文" in prompt for _, prompt, _ in calls)
     assert report["discardedEvidenceIds"] == 2
     run = Path(report["reportPath"]).parent
-    assert read(run / "proposals-preview/changes.json")[0]["issued"][0]["id"] == "P-20261108-01"
+    assert not (run / "proposals-preview").exists()
+    assert not (run / "notes/fleeting/aiMemories").exists()
     note = Path(week["previewPath"]).read_text(encoding="utf-8")
     meta = yaml.safe_load(note.split("---")[1])
     assert meta["generator"] == "tkn-genai-chat-note (actual-model)" and len(meta["aiDailies"]) == 2
-    assert meta["type"] == "aiDream" and "差分案 P-20261108-01" in note
+    assert meta["type"] == "aiDream" and "## 記憶に置いたこと" in note
+    assert "資料の場所を書く" in note and "差分案" not in note
     assert len(note.split("---\n", 2)[2]) <= 1500
     assert metrics.read_bytes() == saved and before == action.read_bytes()
     assert not (cfg.processes.data_root / "ai-dreams").exists() and not (vault / "ai-dreams").exists()
@@ -214,11 +216,14 @@ def test_zero_adoption_window_and_one_week_accepted_baton():
     assert [r["id"] for r in data["items"]] == ["PA1"] and len(data["rejected"]) == 1
     assert not baton(monday + timedelta(weeks=1), {}, judgments, [])["items"]
     # Missing intermediate weeks must not trigger a false 4-week consecutive alert.
-    assert not adoption(monday + timedelta(weeks=4), judgments, 4, [WEEK])["zeroAdoptionAlert"]
+    assert not adoption(monday + timedelta(weeks=4), judgments, 4, [WEEK], open_candidates=1)["zeroAdoptionAlert"]
     consecutive = ["2026-W47", "2026-W48", "2026-W49", "2026-W50"]
-    zero = adoption(monday + timedelta(weeks=4), judgments, 4, consecutive)
+    zero = adoption(monday + timedelta(weeks=4), judgments, 4, consecutive, open_candidates=1)
     assert zero["zeroAdoptionAlert"]
-    assert not adoption(monday, judgments, 4, [WEEK])["zeroAdoptionAlert"]
+    assert not adoption(monday + timedelta(weeks=4), {}, 4, consecutive, open_candidates=0)["zeroAdoptionAlert"]
+    judgments["2"]["judgedAt"] = "2026-11-30"
+    assert not adoption(monday + timedelta(weeks=4), judgments, 4, consecutive, open_candidates=1)["zeroAdoptionAlert"]
+    assert not adoption(monday, judgments, 4, [WEEK], open_candidates=1)["zeroAdoptionAlert"]
 
 
 def test_input_output_limits_and_overlap(tmp_path, monkeypatch):
@@ -326,15 +331,15 @@ def test_exclusive_lock_and_note_recovery(tmp_path, monkeypatch):
     assert read(cfg.processes.data_root / f"ai-dreams/records/2026/{WEEK}.json")["week"] == WEEK
 
 
-def test_four_week_alert_only_after_observing_full_window(tmp_path, monkeypatch, caplog):
+def test_no_alert_for_four_weeks_without_memories(tmp_path, monkeypatch, caplog):
     caplog.set_level(logging.WARNING, logger="tkn_genai_chat_note.ai_dreams")
     cfg, vault = setup(tmp_path)
     for offset in range(4):
         diary(vault, DAY - timedelta(weeks=offset))
     offline(monkeypatch, answer)
     report = build_ai_dreams(cfg, week=WEEK, weeks=4, now=NEXT, dry_run=True, no_proposals=True)
-    assert [w["zeroAdoptionAlert"] for w in report["weeks"]] == [False, False, False, True]
-    assert report["zeroAdoptionAlert"] and "No proposals accepted" in caplog.text
+    assert [w["zeroAdoptionAlert"] for w in report["weeks"]] == [False, False, False, False]
+    assert not report["zeroAdoptionAlert"] and "without decisions" not in caplog.text
 
 
 def test_bad_metrics_preserve_previously_generated_note(tmp_path, monkeypatch):
@@ -757,7 +762,7 @@ def test_unreadable_daily_does_not_overwrite_existing_weekly_note(tmp_path, monk
     assert calls == []
 
 
-def test_dream_headings_uses_default_location_when_ai_dreams_omitted(tmp_path):
+def test_dream_headings_ignore_old_weeks_without_memories(tmp_path):
     from tkn_genai_chat_note.ai_daily_context import dream_headings
 
     cfg, vault = setup(tmp_path)
@@ -769,7 +774,7 @@ def test_dream_headings_uses_default_location_when_ai_dreams_omitted(tmp_path):
         encoding="utf-8",
     )
     headings = dream_headings(cfg.vault, date(2026, 11, 10))
-    assert "AGENTS.md に 入口を追記する" in headings
+    assert headings == ""
 
 
 def test_raw_drilldown_matches_archived_sha_after_live_file_moves_and_changes(tmp_path, monkeypatch):

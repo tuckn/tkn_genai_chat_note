@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
@@ -519,6 +520,20 @@ def _inspect_config_schema(value: dict[str, Any], path: Path) -> dict[str, Any]:
     }
 
 
+def _ignore_legacy(layer: dict[str, Any]) -> set[str]:
+    ignored = set()
+    for group, section, key in (
+        ("vault", "dreams", "target_action"), ("vault", "actions", "proposal_block"),
+        ("processes", "ai_dreams", "write_proposals"), ("processes", "ai_dreams", "stale_proposal_days"),
+    ):
+        parent = layer.get(group)
+        values = parent.get(section) if isinstance(parent, dict) else None
+        if isinstance(values, dict) and key in values:
+            del values[key]
+            ignored.add(f"{group}.{section}.{key}")
+    return ignored
+
+
 def _config_properties(value: dict[str, Any]) -> dict[str, Any]:
     result = dict(value)
     result.pop("schema_version", None)
@@ -745,6 +760,7 @@ def resolve_app_config(
             "effectiveSchemaVersion": CONFIG_SCHEMA_VERSION,
         }
     ]
+    ignored: set[str] = set()
     for kind, path in layer_specs:
         if path is None:
             continue
@@ -762,6 +778,7 @@ def resolve_app_config(
             raw_layer = _read_layer(path)
             report.update(_inspect_config_schema(raw_layer, path))
             layer = _config_properties(raw_layer)
+            ignored.update(_ignore_legacy(layer))
             try:
                 validate_config_layer(AppConfig, layer)
             except ValueError as exc:
@@ -769,6 +786,10 @@ def resolve_app_config(
             resolved_layer = _resolve_paths(layer, path.parent)
             _deep_merge(merged, resolved_layer)
             _mark_sources(sources, resolved_layer, f"{kind}: {path}")
+    overrides = deepcopy(overrides or {})
+    ignored.update(_ignore_legacy(overrides))
+    if ignored:
+        logging.getLogger(__name__).warning("Ignored settings (removed next major): %s", ", ".join(sorted(ignored)))
     _apply_runtime_overrides(
         merged,
         overrides or {},
@@ -883,6 +904,7 @@ def validate_config_file_document(value: Any, path: Path) -> AppConfig:
     _inspect_config_schema(value, path)
     layer = _config_properties(value)
     try:
+        _ignore_legacy(layer)
         validate_config_layer(AppConfig, layer)
     except ValueError as exc:
         raise PipelineError(f"invalid configuration layer {path}: {exc}") from exc

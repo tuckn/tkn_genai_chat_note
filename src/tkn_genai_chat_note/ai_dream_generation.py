@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 from collections import Counter
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,7 +18,7 @@ from .ai_daily_generation import DailyProfile
 from .ai_daily_input import compact
 from .ai_daily_text import redact, redact_value
 from .ai_dream_history import duplicate, similar
-from .ai_dream_input import Row, instruction, portable_target
+from .ai_dream_input import Row, cited_sources, instruction, portable_target
 from .api_inference import ApiClient, ApiError
 from .config import AppConfig
 from .inference import InferenceExecutionError, invoke_structured
@@ -103,15 +104,31 @@ def bound(payload: Row, limit: int) -> Row:
     return data
 
 
+def _supports_event(diary: Row, event: Row) -> bool:
+    """A session may span dates and even share its identifier across sources."""
+    source = event["evidenceId"].partition("@")[0].split("/")
+    if len(source) != 3 or (event.get("time") and event["time"][:10] != diary["date"]):
+        return False
+    app, origin, sid = source
+    citations = diary.get("citations", [])
+    sources = cited_sources(citations, app, sid)
+    if app == "claude-code" and event.get("parentSessionId"):
+        sources.update(cited_sources(citations, app, event["parentSessionId"]))
+    # A short citation cannot override a qualified source on either side.
+    return origin in sources or sources == {None}
+
+
 def validate(
     response: Row, data: Row, config: AppConfig, schema: Row, counts: Counter[str],
-    *, all_rejected: list[Row] | None = None,
 ) -> Row:
     validate_output(response, prepare_validator(GenerationRequest(prompt="validate", output_schema=schema)))
     notes = {d["id"]: d for d in data["dailies"]}
     raw_evidence = {r["evidenceId"] for excerpt in data.get("rawExcerpts", []) for r in excerpt["events"]}
-    evidence = {r["evidenceId"] for c in data["topConversations"] for r in c["tools"]}
-    evidence.update(raw_evidence)
+    events = {r["evidenceId"]: r for excerpt in data.get("rawExcerpts", []) for r in excerpt["events"]}
+    for conversation in data["topConversations"]:
+        for event in conversation["tools"]:
+            if event.get("parentSessionId") or event["evidenceId"] not in events:
+                events[event["evidenceId"]] = event
     previous = {i["id"]: i for i in data["baton"]["items"]}
     verdicts: dict[str, Row] = {}
     for row in response["priorVerdicts"]:
@@ -143,7 +160,12 @@ def validate(
             left, right = plain(raw[first]), plain(raw[second])
             text = f"{left}：{right}"
             ids = list(dict.fromkeys(i for i in raw["diaryIds"] if i in notes))
-            refs = list(dict.fromkeys(i for i in raw["evidenceIds"] if i in evidence))
+            known = list(dict.fromkeys(i for i in raw["evidenceIds"] if i in events))
+            refs = [i for i in known if any(_supports_event(notes[d], events[i]) for d in ids)]
+            if known and not refs:
+                counts["discardedItems"] += 1
+                counts["discardedEvidenceIds"] += len(raw["evidenceIds"])
+                continue
             counts["discardedEvidenceIds"] += (len(raw["diaryIds"]) - len(ids) + len(raw["evidenceIds"]) - len(refs))
             pid = raw["priorId"]
             claim = right if section == "userInsights" else left
@@ -194,7 +216,7 @@ def validate(
                     counts["discardedTargets"] += 1
                     continue
                 entry["target"] = target
-                rejected_pool = data["baton"]["rejected"] if all_rejected is None else all_rejected
+                rejected_pool = data["baton"]["rejected"]
                 if any(duplicate(entry, p) for p in rejected_pool):
                     counts["discardedRejected"] += 1
                     continue
@@ -220,26 +242,44 @@ class Generation:
     counts: Counter[str] = field(default_factory=Counter)
     records: list[Row] = field(default_factory=list)
     repaired_weeks: set[str] = field(default_factory=set)
+    calls: Counter[str] = field(default_factory=Counter)
 
-    def generate(self, payload: Row, stage: str, *, all_rejected: list[Row] | None = None) -> Row:
+    def generate(self, payload: Row, stage: str, *, profile: DailyProfile | None = None,
+                 check: Callable[[Row], Row] | None = None) -> Row:
+        profile = profile or self.profile
         week = payload["week"]
         root = self.run / week / stage
-        limit = self.config.processes.ai_dreams.max_input_chars - len(self.profile.prompt("", "x" * 160))
-        data = bound(redact_value(payload), limit)
+        limit = self.config.processes.ai_dreams.max_input_chars - len(profile.prompt("", "x" * 160))
+        data = redact_value(payload) if check else bound(redact_value(payload), limit)
+        if len(compact(data)) > limit:
+            raise DreamContractError("max_input_chars cannot fit the memory evidence index")
+
+        def verified(response: Row) -> Row:
+            if check:
+                validate_output(response, prepare_validator(GenerationRequest(prompt="validate", output_schema=schema)))
+                return check(response)
+            return validate(response, data, self.config, schema, self.counts)
+
         body = compact(data)
-        inf, schema = self.inference, self.profile.schema
-        key = hashlib.sha256(compact([body, schema, self.profile.instructions, self.profile.repair,
-                                      self.profile.metadata, inf.inference_options, inf.model,
+        inf, schema = self.inference, profile.schema
+        key = hashlib.sha256(compact([body, schema, profile.instructions, profile.repair,
+                                      profile.metadata, inf.inference_options, inf.model,
                                       inf.generation_profile, inf.reasoning_effort]).encode()).hexdigest()
         path = self.cache / f"{key}.json" if self.cache else None
-        atomic_write_json(root / "input.json", data)
+        # Never archive source Memory text or requested reference sections.
+        root.mkdir(parents=True, exist_ok=True)
+        if not check:
+            atomic_write_json(root / "input.json", data)
+        else:
+            atomic_write_json(root / "budget.json", {"inputChars": len(profile.prompt(body)),
+                                                       "limit": self.config.processes.ai_dreams.max_input_chars})
         if path and path.is_file():
             try:
                 cached = json.loads(path.read_text(encoding="utf-8"))
                 if cached["key"] != key or not isinstance(cached["model"], str):
                     raise ValueError("bad weekly cache key")
                 response = redact_value(cached["response"])
-                result = validate(response, data, self.config, schema, self.counts, all_rejected=all_rejected)
+                result = verified(response)
             except (TypeError, ValueError, OSError, KeyError, OutputValidationError, DreamContractError):
                 pass
             else:
@@ -248,13 +288,18 @@ class Generation:
                 atomic_write_json(root / "validation.json", result)
                 return {**result, "model": redact(cached["model"])}
         error = ""
-        for attempt in (1, 2):
+        # Lookup is optional. Save both the last call and the weekly repair for organizing.
+        for attempt in ((1,) if stage == "lookup" else (1, 2)):
             if attempt == 2:
                 if week in self.repaired_weeks:
                     break
                 self.repaired_weeks.add(week)
-            prompt = self.profile.prompt(body, error)
-            atomic_write_json(root / f"request-{attempt}.json", {"prompt": prompt, "schema": schema})
+            if self.calls[week] >= 4:
+                raise DreamContractError(error or "four calls exhausted for this week")
+            self.calls[week] += 1
+            prompt = profile.prompt(body, error)
+            if not check:
+                atomic_write_json(root / f"request-{attempt}.json", {"prompt": prompt, "schema": schema})
             journal = UsageJournal(self.run.parent / "usage" / self.run.name, {
                 "command": "ai-dreams build", "sourceId": "ai-dreams", "threadId": week, "runId": self.run.name,
                 "generationProfile": inf.generation_profile, "stage": stage if attempt == 1 else "repair"})
@@ -269,7 +314,7 @@ class Generation:
                                                  usage_observer=journal, schema_name="ai_dream")
                 response = redact_value(response)
                 atomic_write_json(root / f"response-{attempt}.json", response)
-                result = validate(response, data, self.config, schema, self.counts, all_rejected=all_rejected)
+                result = verified(response)
             except (OutputValidationError, DreamContractError, InferenceExecutionError, ApiError) as exc:
                 error = redact(str(exc))
                 atomic_write_json(root / f"error-{attempt}.json", {"error": error})

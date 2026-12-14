@@ -166,8 +166,7 @@ class AiDreamsProcessSettings(BaseModel):
     max_candidates: int = Field(default=5, ge=1, le=10)
     max_drilldown_requests: int = Field(default=5, ge=0, le=10)
     max_drilldown_chars: int = Field(default=8000, ge=0, le=30000)
-    write_proposals: bool = True
-    stale_proposal_days: int = Field(default=30, ge=1, le=365)
+    retire_after_weeks: int = Field(default=8, ge=1)
     max_pending_proposals: int = Field(default=10, ge=1, le=100)
     zero_adoption_weeks_alert: int = Field(default=4, ge=1, le=52)
 
@@ -230,20 +229,10 @@ class ActionSections(BaseModel):
         return value
 
 
-class ActionProposalBlockSettings(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    callout: str = Field(default="ai-proposal", pattern=r"^[A-Za-z0-9_-]+$")
-    heading: str = Field(default="未確認の差分案", pattern=r"^[^\r\n]+$")
-    position: Literal["body-start"] = "body-start"
-    max_items: int = Field(default=5, ge=1, le=20)
-
-
 class ActionSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     dir: str = "actions"
-    proposal_block: ActionProposalBlockSettings = Field(default_factory=ActionProposalBlockSettings)
     frontmatter: ActionFrontmatter = Field(default_factory=ActionFrontmatter)
     statuses: ActionStatuses = Field(default_factory=ActionStatuses)
     sections: ActionSections = Field(default_factory=ActionSections)
@@ -431,11 +420,38 @@ class AiDreamsLocation(BaseModel):
         return self
 
 
+class AiMemoriesLocation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    dir: str
+
+    @field_validator("dir")
+    @classmethod
+    def relative_folder(cls, value: str) -> str:
+        if Path(value).anchor or any(c in value for c in "{}[]#^") or "." in value.split("/"):
+            raise ValueError("use a fixed relative memory folder")
+        return _date_template(value, folder=True)
+
+
 class DreamsSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    target_action: str | None = None
+    reference_files: list[str] = Field(default_factory=list)
+    project_files: list[str] = Field(default_factory=list)
     self_notes: list[str] = Field(default_factory=list)
+
+    @field_validator("project_files")
+    @classmethod
+    def project_globs(cls, patterns: list[str]) -> list[str]:
+        for pattern in patterns:
+            if (
+                not pattern.strip()
+                or ":" in pattern
+                or "\\" in pattern
+                or pattern.startswith(("/", "~"))
+                or any(s in {"", ".", ".."} for s in pattern.split("/"))
+            ):
+                raise ValueError("project_files must be forward-slash globs relative to a project")
+        return patterns
 
     @field_validator("self_notes")
     @classmethod
@@ -464,8 +480,22 @@ class VaultSettings(BaseModel):
     ])
     actions: ActionSettings = Field(default_factory=ActionSettings)
     dailies: DailySettings = Field(default_factory=DailySettings)
+    ai_memories: AiMemoriesLocation | None = None
     ai_dreams: AiDreamsLocation | None = None
     ai_dailies: AiDailySettings = Field(default_factory=AiDailySettings)
+
+    @model_validator(mode="after")
+    def separate_memory_folder(self) -> Self:
+        if self.ai_memories:
+            memory = Path(self.ai_memories.dir).as_posix().casefold()
+            for key, folder in (
+                ("ai_dreams", (self.ai_dreams or AiDreamsLocation()).dir),
+                ("ai_dailies", self.ai_dailies.dir),
+                ("dailies", self.dailies.dir),
+            ):
+                if Path(folder).as_posix().casefold() == memory:
+                    raise ValueError(f"vault.ai_memories.dir overlaps vault.{key}.dir")
+        return self
 
     @property
     def actions_root(self) -> Path | None:

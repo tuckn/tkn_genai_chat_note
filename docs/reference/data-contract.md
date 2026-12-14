@@ -117,8 +117,8 @@ when it is disabled). It calls no generative AI.
   Ranked lookup failures, repeated file reads and broad scans attach counts to representative
   evidence aliases in the input. Validation artifacts retain the full set of accepted references. An empty
   section reads なし. Configurable limits are in `processes.ai_dailies`. Only the day's conversation
-  lines supply evidence. Linked Actions, yesterday's carryover and unresolved trouble, and headings
-  from the latest configured weekly dream supply up to 3,000 characters of reference context.
+  lines supply evidence. Linked Actions, yesterday's carryover and unresolved trouble, and titles of open
+  candidates and tendencies from the memory index (weeks closed before the diary date) supply up to 3,000 characters of reference context.
   Multi-day builds pass each resulting note to the next day, including in preview.
   `referenceOnly.previousCarryovers` assigns C1, C2, etc. in page order. Each item gets a dated
   status. An untouched item or one without current evidence drops out, and a resolved item may
@@ -210,6 +210,145 @@ when it is disabled). It calls no generative AI.
   a second violation leaves the date incomplete and does not publish a note. API call and cost
   budgets apply across all dates and repair attempts in a run.
 
+## Weekly reflections and memory notes
+
+The weekly build reads the configured diary paths, weekly metrics, previous record and Action catalog.
+The weekly Markdown location, identity and review metadata follow `vault.ai_dreams`. The three sections
+are 繰り返したつまずきとその原因, 本人について分かったこと（推測） and 記憶に置いたこと.
+With memory output enabled the third section contains change links and optional inventory counts.
+Without it, the section can contain short observations. A decision does not revise historical weeks.
+Old weekly records with `text`, `candidates` and `proposalId` can still seed the next reflection.
+
+### Memory note and decision contract
+
+`vault.ai_memories.dir` is a fixed Vault-relative folder, for example `fleeting/aiMemories`.
+Each file is named once, using local creation time with the configured offset and a sanitized title,
+for example `20261207T060000+0900_Lookup order.md`. The name is under 200 UTF-8 bytes including
+the extension. The writer replaces Windows-reserved characters, controls and WikiLink delimiters
+with underscores, trims trailing dots and spaces and adds a suffix on collision. It never renames or
+deletes a memory. Frontmatter keys appear in this order.
+
+```yaml
+type: aiMemory
+schemaVersion: "1.0.0"
+title: "Lookup order"
+description: "Two catalogs use the same filename."
+tags: []
+memoryKind: candidate
+memoryStatus: open
+agents: ["Claude Code"]
+aiDailies: ["[[20261207 Claude Code]]"]
+aiDreams: ["[[2026-W50 AI]]"]
+chatLogs: ["Claude Code example-session"]
+proposedTarget: "AGENTS.md"
+appliedTo: []
+decidedAt:
+decisionReason:
+generator: "tkn-genai-chat-note (example-model)"
+reviewStatus: unreviewed
+created: "2026-12-14T06:00:00+09:00"
+updated: "2026-12-14T06:00:00+09:00"
+noteId: "c8225a62-e2e3-4a30-943d-c14dd3e79327"
+```
+
+- `fact` records a cross-project fact, `tendency` a recurring observation, `hypothesis` an
+  unconfirmed inference about the user, and `candidate` a proposed edit. Only the latter two have
+  a non-empty `proposedTarget`. A tendency can become a candidate in place. Body headings are
+  `## 内容` and `## 根拠`, followed by `## 変える案` for a candidate. Diary links and agent/session
+  strings come from validated current diary IDs, cited sessions and frozen change evidence.
+  Each note covers a single issue. Inventory sources appear under `## 根拠` with the change
+  date, agent, project (or configured source if unknown) and Memory name. Their recorded sessions
+  go into `chatLogs` even when no diary mentions them. Inventory operations may link a diary
+  only through an explicitly cited session from that change on the same date. When the diary names a
+  source for the app and session, the change's `evidenceId` must match one of those sources, even
+  if the diary also contains a short citation. Without a session
+  or diary the original Memory line is sufficient. Source body fingerprints also detect duplicates.
+  Weekly event IDs must match the date and a session cited in the supplied diaries. Claims must
+  preserve uncertainty. The planner rejects unsupported counts and durations for common units.
+- The person or decision Skill reads the note and checks the sources. Only after confirmation and
+  distribution, set `memoryStatus: adopted`, record actual destinations in `appliedTo` (a string
+  list) and a quoted ISO 8601 `decidedAt` with offset. Confirmed hypotheses go to `reference/selfModel`.
+  For rejection set `memoryStatus: rejected`, `decidedAt` and a short `decisionReason`. Update
+  `updated`. Preserve `noteId`, creation time, filename and evidence. `reviewStatus` is independent.
+  No separate judgment ledger exists. The CLI reads current decisions from this folder on each build.
+- CLI edits require `open`. Closed notes stay available for duplicate detection. A changed or
+  unknown body hash allows only updates to `aiDailies`, `aiDreams`, `chatLogs` and `updated`.
+  The same restriction applies when rebuilding a week older than the note's latest evidence.
+  In particular, neither side of a merge may have newer evidence. Explicit `target` and `mergeFrom`
+  IDs must appear in the summaries sent to the model. Duplicate detection still covers all notes.
+  Otherwise edits reset `reviewStatus` to `unreviewed`. Retirement sets `retired` and
+  `decisionReason`. Only facts and tendencies can be retired by the CLI, including after
+  `retire_after_weeks` ISO weeks without evidence. A merge retires the superseded originals.
+- `AI Memory Index.md` uses `type: aiMemoryIndex`, quoted schema version 1.0.0, title, description,
+  tags, generator, reviewStatus, created, updated and noteId. The CLI rebuilds the body with
+  four level-two headings in candidate, hypothesis, tendency, fact order. Each open note has
+  one line like `- [[stem|title]] description（2026-W50）`. Above 83 entries descriptions shrink
+  from 90 to 32 characters. A warning is emitted when the rendered index exceeds 100 lines. The 100-line target is soft to avoid
+  retiring active notes solely for space.
+
+### Inventory, journal and recovery
+
+`<data_root>/ai-dreams/records/<ISO-year>/<week>.json` uses schemaVersion 3.0.0. It retains
+`week`, `model`, `aiDailies`, `frictions`, `userInsights`, `priorVerdicts`, discarded observations,
+statistics, and optional weekly-only `candidates`. A completed memory build sets `memoriesWritten`
+and adds `memoryModel`, `referenceLookup`, `memoryChanges` (stem, operation, description and proposed destination),
+`memoryOperations` (model verb, target ID, title, reason when restricted), `inventoryEnabled`,
+`inventoryCounts` and `memoryInventory`. Each inventory row has a run-local `id`, `date`, display
+`agent`, original `path` and `name`, `change` (足した, 直した, 消した, 変えた), one `category`,
+a one-sentence `reason`, `destination` (required for share), `evidence` (verified section labels or
+local comparison facts, required for already, conflict and action-gap), `memoryNote` (filename with
+extension or null) and `omitted` (reason when an eligible change did not produce a note, including
+the weekly candidate limit). The CLI keeps a row for each copy and joins identical bodies in a
+single operation. Shared, conflicting and missing Action information becomes candidates.
+Inferences become hypotheses. Already documented and app-specific items remain inventory-only.
+A weekly-only rebuild preserves an existing memory pass in this JSON, including `memoriesWritten`,
+its inventory, operations, changes, model, lookup and signals. The week still counts towards the
+decision window. The rebuilt weekly note shows the current reflection without replaying old edits.
+
+The first applicable category wins.
+
+1. `conflict` covers outdated or contradictory steps, names, paths or states, missing or discontinued
+   dependencies and older copies with a newer, related version of the same name. Identical copies
+   follow their representative's category even if modification times differ.
+2. `inference` covers an AI's generalization about the user's character, preferences or reasoning from
+   limited events without a quote or confirmation. Direct statements and user decisions are excluded.
+3. `already` applies when instructions, skills, standards, project documents or self notes
+   lead to the same decision and action. Missing examples, incidental command details or
+   historical context do not change this verdict. An Action alone suffices only for a pure work decision or
+   progress record (`recordOnly` in the model response).
+4. `action-gap` requires that same kind of work record and a checked Action missing it. If checking
+   was impossible, describe the scope checked in `reason` and continue to the next category.
+5. `app-only` covers unique tools, extensions, publishing or sharing features, sessions, storage,
+   isolated outages and memory indexes specific to an AI app, even when the advice is useful.
+   Observing a shared Windows, shell, Git, editor, repository, CLI or service issue in one app
+   does not make the issue app-specific.
+6. `share` covers missing knowledge that would change behavior. Prefer it in ambiguous cases
+   only after checking the available references. Identify the confirmed
+   and missing or unchecked points in `reason` and propose a specific destination.
+
+`inventorySignals` counts workspace results (`exists`, `missing`, `unknown`) and changes with
+`sameName`, `sameContent` and `olderThan` peers. The model receives run-local file and project IDs
+and modification times for matches across projects or sources, including unchanged peers. Compare
+nonempty bodies before redaction, ignoring frontmatter, CRLF and surrounding whitespace.
+A name match alone supplies a comparison candidate. To establish `olderThan`, collapse whitespace
+and compare distinct character trigrams of the two different bodies. Require at least 12 common
+trigrams and a Dice coefficient of at least 0.70 (twice the intersection size divided by the
+sum of the two set sizes). The peer must be strictly newer than all copies with the current name
+and body. Untitled generic project indexes are excluded. The CLI checks a unique absolute Claude
+Code working directory found in the first 64 KiB of project transcripts against the project identifier.
+It never reconstructs a path from that identifier. Only confirmed existing folders qualify for
+`vault.dreams.project_files` (default `[]`). Use forward-slash relative globs such as
+`["AGENTS.md", "CLAUDE.md", "README.md", "docs/**/*.md"]` only if these Markdown excerpts may go to
+the model. Project-specific evidence IDs can be cited only for that project.
+
+The state subtree `ai-dreams/` holds the lock, weekly ownership, `memory-ownership.json`
+(body and source fingerprints and week markers by noteId), interrupted batch `note-edit.json`,
+`usage/<runId>/` journals and `<runId>/` reports. Recovery compares preimages and desired bytes
+before replay. A conflicting edit blocks replacement. Previews write only under the run folder
+and use the normal response cache and usage journals. Memory-stage inputs stay in memory.
+Responses, input character counts and validations are retained. The CLI neither imports nor
+updates old proposal blocks or ledgers.
+
 ## Source identity and configuration
 
 `sources` is an ID-keyed map. Each source has source_root, optional raw_root/data_root/
@@ -237,7 +376,7 @@ renames them to `vault.dailies` and `vault.ai_dailies`; 12.1 adds
 `vault.actions.frontmatter.created`, `started` and `completed`. Schema 12.2 adds `processes.ai_dailies`,
 the optional weekly `vault.ai_dreams` location and `vault.actions.sections.goal`. Schema 12.3 adds
 per-agent diary paths and profiles, 12.4 adds weekly reflection settings, and 12.5 adds
-`memory_sources`. Versions 12.0 through 12.4 remain readable. Since schema 10, every GenAI connection is
+`memory_sources`, `vault.ai_memories`, `vault.dreams.reference_files`, `vault.dreams.project_files` and `processes.ai_dreams.retire_after_weeks`. Versions 12.0 through 12.4 remain readable. Since schema 10, every GenAI connection is
 defined in this file under `genai_profiles` (tkn_genai_bridge profiles plus this application's
 `limits` and Ollama `model_digest`) and `generation.genai_profile` selects the review connection;
 no shared Bridge configuration is read. Only `~/.tkn/genai_chat_note`

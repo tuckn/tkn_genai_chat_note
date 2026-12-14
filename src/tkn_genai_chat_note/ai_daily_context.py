@@ -6,18 +6,14 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import date
-from glob import escape
-from pathlib import Path
-from string import Formatter
 from typing import TypedDict
 
 from .ai_daily_text import redact
-from .process_settings import AiDreamsLocation, VaultSettings
+from .process_settings import VaultSettings
 from .vault_actions import ActionNote, notes_lines
 
 CARRY = re.compile(r"^##\s+持ち越し\s*$")
 TROUBLE = re.compile(r"^##\s+うまくいかなかったこと\s*$")
-LEARNING = re.compile(r"^##\s+残すべき学びの候補\s*$")
 OPEN = re.compile(r"未解決|未完了|未対応|未確認|未修正|持ち越|できていない|判断待ち|保留|解決していない")
 
 
@@ -43,54 +39,28 @@ def previous_carry_texts(body: str) -> list[str]:
 
 
 def dream_headings(vault: VaultSettings, as_of: date) -> str:
-    """Match configured weekly paths, then select the latest ISO week closed before the diary."""
-    if vault.root is None:
+    """Only read the generated index. A later observation cannot inform a backfilled day."""
+    if not vault.root or not vault.ai_memories:
         return ""
-    location = vault.ai_dreams or AiDreamsLocation()
-    template = f"{location.dir}/{location.filename}"
-    pattern = ""
-    glob = ""
-    seen: set[str] = set()
-    for literal, key, _, _ in Formatter().parse(template):
-        glob += escape(literal)
-        pattern += re.escape(literal)
-        if key:
-            glob += "[0-9]*"
-            # Repeated fields may use different zero padding. Verify the entire path below.
-            pattern += r"\d+" if key in seen else rf"(?P<{key}>\d+)"
-            seen.add(key)
-    newest: tuple[date, Path] | None = None
-    for path in vault.root.glob(glob):
-        relative = path.relative_to(vault.root).as_posix()
-        match = re.fullmatch(pattern, relative, re.IGNORECASE)
-        if not match or not path.resolve().is_relative_to(vault.root.resolve()) or not path.is_file():
-            continue
-        fields = {k: int(v) for k, v in match.groupdict().items()}
-        try:
-            week_end = date.fromisocalendar(fields["isoyear"], fields["isoweek"], 7)
-        except ValueError:
-            continue
-        if (template.format(**fields).casefold() == relative.casefold()
-                and week_end < as_of and (newest is None or newest[0] < week_end)):
-            newest = week_end, path
-    if newest is None:
+    path = vault.root / vault.ai_memories.dir / "AI Memory Index.md"
+    if not path.resolve().is_relative_to(vault.root.resolve()) or not path.is_file():
         return ""
+    titles = []
+    selected = False
     try:
-        body = newest[1].read_text(encoding="utf-8-sig")
-    except FileNotFoundError:  # Optional weekly note moved between listing and reading.
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except FileNotFoundError:
         return ""
-    headings: list[str] = []
-    for line in notes_lines(body, LEARNING):
-        stripped = line.strip()
-        if re.match(r"^#{3,6}\s+", stripped):
-            text = stripped.lstrip("# ").strip()
-        elif re.match(r"^[-*]\s+", stripped):
-            text = stripped[2:].strip()
-        else:
-            continue
-        if text and text != "なし":
-            headings.append(text)
-    return "\n".join(headings)
+    for line in lines:
+        if line.startswith("## "):
+            selected = line in {"## candidate", "## tendency"}
+        elif selected and (m := re.fullmatch(r"- \[\[[^|\]]+\|([^\]]+)\]\].*（(\d{4})-W(\d{2})）", line)):
+            try:
+                if date.fromisocalendar(int(m[2]), int(m[3]), 7) < as_of:
+                    titles.append(m[1])
+            except ValueError:
+                continue
+    return "\n".join(titles)
 
 
 class Reference(TypedDict):
@@ -137,7 +107,7 @@ def diary_context(previous: str, dreams: str, actions: list[ActionNote], limit: 
     ]
     parts = [redact(f"{label}\n{value}") for label, value in (
         ("前日の未解決のつまずき", "\n".join(line for line in notes_lines(previous, TROUBLE) if _unresolved(line))),
-        ("dreamsの候補見出し", dreams),
+        ("記憶の候補・観察中の傾向", dreams),
         ("対応Action", "\n\n".join(summaries)),
     ) if value]
     return DiaryContext(previous_carry_texts(previous), parts, limit)
