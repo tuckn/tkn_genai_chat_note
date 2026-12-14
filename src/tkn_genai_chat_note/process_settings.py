@@ -92,6 +92,31 @@ class ChatSourceSettings(BaseModel):
         return self.root if self.root is not None else Path.home() / DEFAULT_APP_FOLDERS[self.app]
 
 
+class MemorySourceSettings(BaseModel):
+    """Read matching file names recursively below each matching directory."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    app: Literal["codex", "claude-code"]
+    root: Path
+    include: list[str] = Field(default_factory=lambda: ["*.md"], min_length=1)
+    exclude: list[str] = Field(default_factory=lambda: [".git"])
+
+    @field_validator("root", mode="before")
+    @classmethod
+    def nonempty_root(cls, value: Any) -> Any:
+        if isinstance(value, str) and not value.strip():
+            raise ValueError("memory source root must not be empty")
+        return value
+
+    @field_validator("include", "exclude")
+    @classmethod
+    def filename_patterns(cls, values: list[str]) -> list[str]:
+        if any(not p.strip() or "/" in p or "\\" in p for p in values):
+            raise ValueError("memory patterns must match individual names")
+        return values
+
+
 class DigestSettings(BaseModel):
     """Session digests are a cache below `<cache_root>/digests/`; `cache: false` rebuilds them every run."""
 

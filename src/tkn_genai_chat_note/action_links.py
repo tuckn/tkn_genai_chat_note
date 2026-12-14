@@ -29,6 +29,7 @@ from uuid import uuid4
 from .chat_sources import conversation_files, conversation_key, open_sources
 from .config import AppConfig
 from .digests import DigestContext, DigestStore, digest_cache_root
+from .memory_sources import protect_memory
 from .path_text import PathText
 from .runtime import PipelineError, atomic_write_json, atomic_write_text
 from .vault_actions import ActionNote, load_actions
@@ -124,6 +125,8 @@ def check_work_roots(config: AppConfig, paths: PathText, *, extra: tuple[tuple[s
     work = [("processes.data_root", config.processes.data_root), ("processes.state_root", config.processes.state_root)]
     if config.digests.cache:
         work.append(("the digest cache (cache_root/digests)", digest_cache_root(config.cache_root)))
+    for source in config.memory_sources.values():
+        protect_memory(source, (root for _, root in [*work, *extra]), paths)
     for kind, root in [*work, *extra]:
         for folder in protected:
             for left, right in ((str(root), str(folder)), (str(root.resolve()), str(folder.resolve()))):

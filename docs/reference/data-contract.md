@@ -1,6 +1,6 @@
 # Data contract: chat evidence and calendar reviews
 
-CLI 0.54.0 · config 12.3.0 · storage 5 · catalog/provenance 1.0.0 · Review Note 1.0.0
+CLI 0.54.0 · config 12.5.0 · storage 5 · catalog/provenance 1.0.0 · Review Note 1.0.0
 
 Terminal results follow the [CLI output contract](cli-output.md): copyable
 `key=value` by default, explicit `--json`, independent `--full-output` detail.
@@ -141,6 +141,41 @@ when it is disabled). It calls no generative AI.
   (`incompleteInputs`), notes are not rebuilt (left for the next run) and existing
   counts are not replaced; new notes and additions are still written. Runs hold
   `<state_root>/ai-dailies/.lock`.
+- Optional memory sources (`memory_sources.<name>`) require `app` (`claude-code` or `codex`) and
+  `root` (a directory pattern relative to its configuration file, or absolute, with home expansion
+  and single-component wildcards). Scan recursively. Match `include` against file names (default
+  `["*.md"]`) and `exclude` against file and directory names (default `[".git"]`). Keep sources
+  disjoint from work roots and note destinations. The default empty mapping disables scanning.
+  Both diary modes render a separate `## 記憶に残したこと` after 持ち越し only for nonempty results.
+  The diary model receives no input from the memory scan. The section stays outside the diary
+  body budget even after a manual edit. Weekly reflections may use both the section and the
+  daily change records. Individual diaries select their app. Combined diaries label
+  each line. Sort cited files first, then by app and case-insensitive path. Print ten at most
+  and a remainder count. Suppress Claude's index MEMORY.md only.
+- Memory storage below `<processes.data_root>/ai-dailies/memory/` uses `schemaVersion: "1.0.0"`.
+  Dry runs read retained state and write previews only below `<state_root>/ai-dailies/<runId>/memory/`.
+  - `snapshot.json` contains `observedAt` (local ISO timestamp with offset), `sources` (expanded
+    settings), `files` and `pending` (maps keyed by normalized resolved path). Each file has
+    `source`, `app`, absolute `path`, hex `sha256`, `modifiedAt` with offset, `name`, `description`
+    and `type` (metadata.type or type). Missing header fields are empty strings. No body is retained.
+    New or reconfigured sources establish a baseline. Pending rows belong to the observation date.
+    When Claude Code transcripts are incomplete, leave its unfrozen dates unpublished. The optional
+    `deferredClaude` field retains dates, initial baseline times, observed deltas with their time
+    intervals and earlier pending rows until the next successful reconciliation. Codex records
+    remain independent. A dry run never consumes retained work.
+  - `changes/<YYYY>/<YYYY-MM-DD>-<app>.json` is immutable once written, including empty days.
+    Fields are `date`, `app`, `schemaVersion` and the full `changes` array. Each row contains `source`,
+    `app`, `path`, `name`, `description`, `type`, `project`, `kind` (added, modified, deleted or changed)
+    and `evidence` (zero or more objects with `sessionId` and `evidenceId`). Deleted rows retain
+    the old header. A missing file is distinct from an empty array. Consume all rows, including days
+    with no diary and files omitted from the printed ten. The key is date, app and file path.
+  - Observe once per build. Close all days from the previous observation through yesterday, plus
+    requested historical dates. Before coverage only successful dated Claude edits count, as
+    `changed` with the available header or file name. Compare hashes, ignoring timestamp-only
+    changes. For a delta use Claude's first successful write for additions or last for modifications
+    in the interval. Other evidenced dates use `changed`. Otherwise use an in-interval mtime.
+    Assign deletions and undated deltas to yesterday, bounded below by the previous observation
+    date. Merge repeated observations of today and defer publication until the day ends.
 - Diary state and counts: `<state_root>/ai-dailies/notes.json` records, per Vault-relative note path,
   the date, the mode (`built` or `appended`), SHA-256, `noteId`, `created`, `updated` and session IDs
   last written; a note recorded for another date is never replaced. `<data_root>/ai-dailies/metrics/<YYYY>/<YYYY-MM-DD>.json` (schemaVersion 1.0.0) holds the
@@ -183,12 +218,15 @@ independently; sources are not merged into one calendar note. Review settings be
 `sources.<id>.reviews`. Review outputs are `<data_root>/reviews`; review state is
 `<state_root>/reviews`. Review-specific output roots are not configurable.
 
-Every configuration file states `schema_version: "12.3.0"` (an older minor of schema 12 and a
+Every configuration file states `schema_version: "12.5.0"` (an older minor of schema 12 and a
 newer patch are accepted). Another major or a newer minor stops with an error; older files are not
 converted. Schema 11 replaces
 `archives` with `chat_sources` and adds `digests`; 11.1 adds `vault.logs` and `vault.ai_logs`; 12
 renames them to `vault.dailies` and `vault.ai_dailies`; 12.1 adds
-`vault.actions.frontmatter.created`, `started` and `completed`. Schema 12.2 adds `processes.ai_dailies`, the optional weekly `vault.ai_dreams` location and `vault.actions.sections.goal`. Since schema 10, every GenAI connection is
+`vault.actions.frontmatter.created`, `started` and `completed`. Schema 12.2 adds `processes.ai_dailies`,
+the optional weekly `vault.ai_dreams` location and `vault.actions.sections.goal`. Schema 12.3 adds
+per-agent diary paths and profiles, 12.4 adds weekly reflection settings, and 12.5 adds
+`memory_sources`. Versions 12.0 through 12.4 remain readable. Since schema 10, every GenAI connection is
 defined in this file under `genai_profiles` (tkn_genai_bridge profiles plus this application's
 `limits` and Ollama `model_digest`) and `generation.genai_profile` selects the review connection;
 no shared Bridge configuration is read. Only `~/.tkn/genai_chat_note`

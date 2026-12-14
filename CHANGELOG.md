@@ -9,6 +9,8 @@ Git で独立したバージョン更新を確認できない 0.19.x、0.26.x、
 
 ## Unreleased
 
+- Optionally list changes to Claude Code and Codex memories after the five diary sections, including with `--no-ai`. Configure `memory_sources` to keep daily change records even on days without conversations. Rebuilding a diary reuses its frozen records. Incomplete Claude Code transcripts defer publication of its change records until a later build can reconcile them. Memory files stay read-only. The diary model receives no data from the memory scan. Weekly reflections may use the section and the daily records. Schema 12.5.0 accepts 12.0–12.4 settings. Leaving the sources empty preserves existing diaries.
+
 - Read the working-folder configuration from `./.tkn/genai_chat_note/config.yaml` instead of `./.tkn/config.yaml` (incompatible change). The former location was shared with the author's other CLIs, so using several of them in one working folder made one CLI read another's settings. The former location is not read, and no warning is shown: if you keep a file there, move it below `./.tkn/genai_chat_note/`. Relative paths in a configuration file start from that file's folder, so adjust them after moving it. The order of precedence is unchanged. In the home folder this file is the user configuration itself, so it is read once, as the user configuration.
 
 - Add weekly reflections with `ai-dreams build`. The command combines agent diaries, compares weekly metrics, checks prior findings, and issues reviewable tasks to Actions. Use `--dry-run` to preview the note and Action edits. Configuration schema 12.4.0 also reads 12.0–12.3.

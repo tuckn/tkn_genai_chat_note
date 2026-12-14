@@ -19,7 +19,14 @@ from tkn_genai_bridge.models import PROVIDER_NAMES
 
 from .config_validation import validate_config_layer
 from .genai_profiles import GenAIProfileConfig, default_genai_profiles
-from .process_settings import ChatSourceSettings, DigestSettings, ProcessSettings, VaultSettings, _has_field
+from .process_settings import (
+    ChatSourceSettings,
+    DigestSettings,
+    MemorySourceSettings,
+    ProcessSettings,
+    VaultSettings,
+    _has_field,
+)
 from .report_settings import GenAIPriceScenario, UsageReportSettings
 from .review_settings import ReviewSettings
 from .runtime import (
@@ -31,8 +38,8 @@ from .runtime import (
     atomic_write_text,
 )
 
-CONFIG_SCHEMA_VERSION: Literal["12.4.0"] = "12.4.0"
-_CONFIG_SCHEMA_VERSION_PARTS = (12, 4, 0)
+CONFIG_SCHEMA_VERSION: Literal["12.5.0"] = "12.5.0"
+_CONFIG_SCHEMA_VERSION_PARTS = (12, 5, 0)
 _CONFIG_SCHEMA_VERSION_PATTERN = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 APP_DIRECTORY_NAME = "genai_chat_note"
 CONFIG_EXAMPLE_RESOURCE = "resources/config.example.yaml"
@@ -126,7 +133,7 @@ class AppConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: Literal["12.4.0"] = CONFIG_SCHEMA_VERSION
+    schema_version: Literal["12.5.0"] = CONFIG_SCHEMA_VERSION
     sources: dict[SourceId, CodexSourceConfig] = Field(default_factory=lambda: {DEFAULT_SOURCE_ID: CodexSourceConfig()})
     cache_root: Path = Field(default_factory=default_user_cache_root)
     report_path: Path = Field(default_factory=lambda: default_app_root() / "reports")
@@ -137,6 +144,7 @@ class AppConfig(BaseModel):
     model_timeout_seconds: int = Field(default=DEFAULT_MODEL_TIMEOUT_SECONDS, gt=0)
     # Note processes (role redesign): where conversations are read, the Vault and work folders.
     chat_sources: dict[SourceId, ChatSourceSettings] = Field(default_factory=dict)
+    memory_sources: dict[SourceId, MemorySourceSettings] = Field(default_factory=dict)
     digests: DigestSettings = Field(default_factory=DigestSettings)
     utc_offset_minutes: int = Field(default=540, ge=-720, le=840)
     path_aliases: list[list[str]] = Field(default_factory=list)
@@ -539,9 +547,11 @@ def _resolve_paths(value: dict[str, Any], base: Path) -> dict[str, Any]:
             for key in keys:
                 if isinstance(settings.get(key), str) and settings[key].strip():
                     settings[key] = resolve(settings[key])
-    chat_sources = result.get("chat_sources")
-    if isinstance(chat_sources, dict):
-        for settings in chat_sources.values():
+    for section in ("chat_sources", "memory_sources"):
+        entries = result.get(section)
+        if not isinstance(entries, dict):
+            continue
+        for settings in entries.values():
             if isinstance(settings, dict):
                 for key in ("root", "archive"):
                     if isinstance(settings.get(key), str) and settings[key].strip():

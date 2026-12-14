@@ -1,4 +1,4 @@
-schema_version: "12.4.0"
+schema_version: "12.5.0"
 # One shared cache base; codex/source_id partitions are automatic.
 cache_root: ~/.cache/genai_chat_note
 
@@ -103,6 +103,21 @@ chat_sources: {}
 #    source_id: my-pc-windows
 #    mode: app
 #    root: ~/.claude
+# Optional read-only memory folders for ai-dailies. Match file names recursively.
+# Replace {} with the entries below. The default include is ["*.md"], exclude is [".git"].
+memory_sources: {}
+#  claude-projects:
+#    app: claude-code
+#    root: ~/.claude/projects/*/memory
+#    include: ["*.md"]
+#  codex:
+#    app: codex
+#    root: ~/.codex/memories
+#    exclude: [".git"]
+#  codex-v2:
+#    app: codex
+#    root: ~/.codex/memories_v2
+
 # Session digests are a cache below <cache_root>/digests/, rebuilt when the content, the settings or
 # the application version changes. false: keep no cache and rebuild them every run.
 digests:

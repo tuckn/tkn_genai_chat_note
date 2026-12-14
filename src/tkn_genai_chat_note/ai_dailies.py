@@ -45,6 +45,8 @@ from .config import AppConfig
 from .digests import PASTED_BLOCK, DigestContext
 from .generation_usage import usage_totals
 from .locks import exclusive_lock
+from .memory_changes import HEADING, MemoryHistory, memory_section
+from .memory_sources import protect_memory
 from .path_text import PathText
 from .process_settings import AGENT_DISPLAY_NAMES, CHAT_APPS
 from .runtime import InferenceConfig, PipelineError, atomic_write_bytes, atomic_write_json
@@ -316,7 +318,11 @@ def plan_note(path: Path, day: str, record: dict[str, Any] | None, render: Calla
         existing_text = existing.decode("utf-8-sig")
     except UnicodeDecodeError:
         return NotePlan("kept", None, existing, reason="the note is not UTF-8; left as it is")
-    known_text = existing_text.casefold()
+    # Strip the section only from the accounting copy. Append to the untouched original bytes.
+    original = existing_text.replace("\r\n", "\n")
+    original = re.sub(rf"^{re.escape(HEADING)}[ \t]*$.*?(?=^#{{1,2}}[ \t]+|\Z)", "", original,
+                      flags=re.MULTILINE | re.DOTALL)
+    known_text = original.casefold()
     # A themed diary may only cite a few representative sessions. Its coverage survives a human edit.
     covered = set((record or {}).get("coveredSessions", []))
     new = [i for i in items if i.session_id.casefold() not in known_text and i.session_id not in covered]
@@ -325,9 +331,9 @@ def plan_note(path: Path, day: str, record: dict[str, Any] | None, render: Calla
     modified = datetime.fromtimestamp(path.stat().st_mtime, now.tzinfo)
     if now - modified < timedelta(minutes=QUIET_MINUTES):
         return NotePlan("deferred", None, existing, reason=f"changed in the last {QUIET_MINUTES} minutes")
-    existing_body = re.sub(r"\A---\r?\n.*?\r?\n---\r?\n", "", existing_text, count=1, flags=re.DOTALL)
+    existing_body = re.sub(r"\A---\n.*?\n---\n", "", original, count=1, flags=re.DOTALL)
     header = f"\n\n## 追加（{now:%Y-%m-%d %H:%M}）\n\n"
-    used = len(existing_body.rstrip("\r\n").replace("\r\n", "\n") + header)
+    used = len(existing_body.rstrip("\r\n") + header)
     lines = additions(new, used) if additions else [i.line() for i in new]
     if not lines:
         return NotePlan("deferred", None, existing, reason="no complete addition fits the diary length limit")
@@ -443,13 +449,19 @@ def build_ai_dailies(config: AppConfig, *, dry_run: bool, end: date | None = Non
     else:
         target_pairs = [_target(config, day) for day in dates]
         other_resolved = set()
+    state_root = config.processes.state_root / "ai-dailies"
+    for source in config.memory_sources.values():
+        # An existing child of a work root can itself be a junction. Resolve the actual
+        # destinations as well, before creating the lock or scanning conversations.
+        data = config.processes.data_root / "ai-dailies"
+        protect_memory(source, [state_root, data / "memory", data / "metrics",
+                                *(target for target, _ in target_pairs)], paths)
     relative_targets = [relative.casefold() for _, relative in target_pairs]
     resolved_targets = [str(target_path.resolve()).casefold() for target_path, _ in target_pairs]
     if (len(set(relative_targets)) != len(relative_targets)
             or len(set(resolved_targets)) != len(resolved_targets)
             or set(resolved_targets).intersection(other_resolved)):
         raise PipelineError("vault.ai_dailies names the same note path for two dates or agents")
-    state_root = config.processes.state_root / "ai-dailies"
     with ExitStack() as resources:
         lock = exclusive_lock(state_root / ".lock", f"another ai-dailies build is running: {state_root}",
                               create_parent=True)
@@ -464,7 +476,8 @@ def _build(config: AppConfig, dates: list[date], now: datetime, paths: PathText,
     actions, action_issues, _without_status, index = load_link_actions(config, paths)
     context = digest_context(config, paths)
     source_apps = {name: src.app for name, src in config.chat_sources.items()}
-    loaded = load_conversations(config, context, files_since(config, dates[0]))
+    history = MemoryHistory(config, now, dates) if config.memory_sources else None
+    loaded = load_conversations(config, context, files_since(config, history.start if history else dates[0]))
     wanted = {day.isoformat() for day in dates}
     selected = [c for c in loaded.conversations.values() if wanted.intersection(activity_dates(c, context))]
     window_start = datetime.combine(dates[0], datetime.min.time(), now.tzinfo)
@@ -479,6 +492,10 @@ def _build(config: AppConfig, dates: list[date], now: datetime, paths: PathText,
         "; ".join(filter(None, (incomplete_inputs(loaded, app=a, source_apps=source_apps) for a in requested_agents)))
         if requested_agents is not None else incomplete_inputs(loaded)
     )
+    changes = history.collect(
+        loaded.conversations.values(), context, run_root if dry_run else None,
+        claude_incomplete=bool(incomplete_inputs(loaded, app="claude-code", source_apps=source_apps)),
+    ) if history else {}
     results: list[dict[str, Any]] = []
     profile = DailyProfile.load(config.processes.ai_dailies.language) if use_ai else None
     runners: dict[str, tuple[InferenceConfig, ApiClient | None]] = {}
@@ -583,7 +600,8 @@ def _build(config: AppConfig, dates: list[date], now: datetime, paths: PathText,
             result, prev = _build_day(config, day, items, now, note_state, run_root, dry_run=dry_run,
                                       incomplete=agent_incomplete, idle=idle, context=context, actions=actions,
                                       previous=previous_by_app.get(app, ""), generation=generation,
-                                      agent_app=app, agent_name=agent_name)
+                                      agent_app=app, agent_name=agent_name,
+                                      memory=memory_section(changes.get(day, []), app))
             previous_by_app[app] = prev
             if generation:
                 result.update(generation.stats())
@@ -686,7 +704,8 @@ def _build_day(config: AppConfig, day: date, items: list[DiaryItem], now: dateti
                run_root: Path, *, dry_run: bool, incomplete: str = "",
                idle: list[dict[str, Any]], context: DigestContext, actions: list[ActionNote],
                previous: str, generation: DailyGeneration | None,
-               agent_app: str | None = None, agent_name: str | None = None) -> tuple[dict[str, Any], str]:
+               agent_app: str | None = None, agent_name: str | None = None,
+               memory: str = "") -> tuple[dict[str, Any], str]:
     summary = totals([{"day": item.day, "start": item.start} for item in items])
     path, relative = _target(config, day, agent=agent_name)
     daily_stem = _daily_stem(config, day)
@@ -714,7 +733,7 @@ def _build_day(config: AppConfig, day: date, items: list[DiaryItem], now: dateti
 
     def render(identity: NoteIdentity) -> str:
         return render_note(config, day, items, summary, daily_stem, identity,
-                           extract(items, "day") if generation else None, agent=agent_name)
+                           extract(items, "day") if generation else None, agent=agent_name) + memory
 
     def additions(new: list[DiaryItem], used: int) -> list[str]:
         nonlocal omitted_additions
