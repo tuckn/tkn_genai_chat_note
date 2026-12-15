@@ -284,6 +284,40 @@ def test_rebuilding_past_week_only_adds_links_to_newer_memory(tmp_path, monkeypa
     assert memories(folder) == after  # No additional link, so leave updated alone too.
 
 
+def test_rebuilding_a_week_keeps_the_memories_it_placed(tmp_path, monkeypatch):
+    cfg, folder = project(tmp_path)
+    operations = [op("入口"), op("線", "tendency")]
+    offline(monkeypatch, model(operations))
+    assert run(cfg)["complete"]
+    note = cfg.vault.root / f"ai-dreams/2026/{WEEK} AI.md"
+    journal = cfg.processes.data_root / f"ai-dreams/records/2026/{WEEK}.json"
+    placed = read(journal)["memoryChanges"]
+    links = [f"[[{p.stem}]]" for p in sorted(memories(folder))]
+    assert len(links) == 2 and all(link in note.read_text(encoding="utf8") for link in links)
+    assert [c["action"] for c in placed] == ["追加", "追加"]
+
+    def reworded(payload):
+        response = model(operations)(payload)
+        return {**response, "description": "週の記録を書き直した。"} if "baton" in payload else response
+
+    # The rebuild finds both notes in place and adds none. They are still what the week placed.
+    refresh(cfg)
+    offline(monkeypatch, reworded)
+    assert run(cfg, no_cache=True)["weeks"][0]["note"] == "rebuilt"
+    assert len(memories(folder)) == 2
+    text = note.read_text(encoding="utf8")
+    assert "週の記録を書き直した。" in text and all(link in text for link in links)
+    assert read(journal)["memoryChanges"] == placed
+    # A note the person removed since is no longer listed.
+    removed = next(p for p, meta in memories(folder).items() if meta["memoryKind"] == "tendency")
+    removed.unlink()
+    refresh(cfg)
+    offline(monkeypatch, model([]))
+    assert run(cfg)["complete"]
+    text = note.read_text(encoding="utf8")
+    assert f"[[{removed.stem}]]" not in text and sum(link in text for link in links) == 1
+
+
 @pytest.mark.parametrize("later", ["M1", "M2"])
 def test_past_merge_protects_both_sides(tmp_path, later):
     planner = plan(tmp_path)

@@ -123,14 +123,18 @@ def body(record: Row) -> str:
     for section, title in SECTIONS.items():
         lines.extend([f"## {title}", ""])
         if section == "candidates" and record.get("memoriesWritten"):
-            changes = record["memoryChanges"]
-            grouped = len(changes) > 2 and len({item["action"] for item in changes}) == 1
+            # Group by all changes of the week: a count of unlisted ones under one action must be of that action.
+            actions = {item["action"] for item in record["memoryChanges"]}
+            changes = record["memoryChanges"][: record.get("memoryLines")]
+            grouped = len(changes) > 2 and len(actions) == 1
             if grouped:
                 lines.extend([changes[0]["action"], ""])
             for item in changes:
                 prefix = "" if grouped else item["action"] + " "
                 summary = _brief(item, record.get("brief", 60))
                 lines.append(f"- {prefix}[[{item['link']}]] {summary}")
+            if len(changes) < len(record["memoryChanges"]):
+                lines.append(f"- ほか{len(record['memoryChanges']) - len(changes)}件")
             if record.get("inventoryEnabled"):
                 lines.append(
                     "- 棚卸し " + "、".join(f"{k} {record['inventoryCounts'].get(k, 0)}件" for k in CATEGORIES)
@@ -201,6 +205,17 @@ def fit(record: Row, limit: int) -> None:
                 break
         for s in choices:
             record[s] = []
+        # A rebuild adds its changes to those the week already made. Before giving the week up,
+        # list the memory notes that fit and count the others. The record keeps them all.
+        if len(body(record)) > limit:
+            low, high = 0, len(record["memoryChanges"]) - 1
+            while low < high:
+                record["memoryLines"] = middle = (low + high + 1) // 2
+                if len(body(record)) <= limit:
+                    low = middle
+                else:
+                    high = middle - 1
+            record["memoryLines"] = low
     if len(body(record)) > limit:
         raise DreamContractError("max_output_chars cannot fit the fixed headings and statistics")
     for index in range(max(map(len, choices.values()), default=0)):
@@ -277,6 +292,23 @@ def _memory_history(path: Path) -> Row:
         "inventorySignals",
     )
     return {k: previous[k] for k in fields if k in previous}
+
+
+def _placed(path: Path, changes: list[Row], present: set[str]) -> list[Row]:
+    """List what the week put into memory across its rebuilds.
+
+    A rebuild finds the notes of the first run in place and adds none, so its own changes alone would
+    drop them from the weekly note. Notes the person removed since are left out.
+    """
+    earlier = _memory_history(path).get("memoryChanges", [])
+    merged = {c["link"]: c for c in earlier if isinstance(c, dict) and c.get("link") in present}
+    for change in changes:
+        first = merged.get(change["link"])
+        # A note added this week is still an addition when the rebuild only refreshes it.
+        if first and first.get("action") == "追加" and change["action"] == "更新":
+            change = {**change, "action": "追加"}
+        merged[change["link"]] = change
+    return list(merged.values())
 
 
 class WeeklyNotes(NoteState):
@@ -529,6 +561,11 @@ def _build_week(
             record["inventoryEnabled"] = bool(config.memory_sources)
             named_week = all(_has_field(loc.filename, field) for field in ("isoyear", "isoweek"))
             plan.apply(record, target.stem if named_week else relative[:-3], notes, rows, ops, chats, visible)
+            record["memoryChanges"] = _placed(
+                _record(state.data, monday),
+                record["memoryChanges"],
+                {Path(n["name"]).stem for n in plan.notes.values()},
+            )
             rates = adoption(
                 monday,
                 judgments,

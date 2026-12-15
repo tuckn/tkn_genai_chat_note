@@ -304,6 +304,10 @@ Inferences become hypotheses. Already documented and app-specific items remain i
 A weekly-only rebuild preserves an existing memory pass in this JSON, including `memoriesWritten`,
 its inventory, operations, changes, model, lookup and signals. The week still counts towards the
 decision window. The rebuilt weekly note shows the current reflection without replaying old edits.
+A rebuild with memory output carries `memoryChanges` over from this JSON and merges the rebuild's own
+changes into it by stem: the rebuild finds the week's notes in place and adds none, and the weekly note
+still lists what the week placed. A note added that week stays an addition when the rebuild updates it,
+and a note no longer in the memory folder is left out.
 
 The first applicable category wins.
 

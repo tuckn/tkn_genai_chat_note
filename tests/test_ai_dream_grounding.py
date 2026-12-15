@@ -8,7 +8,7 @@ from test_ai_dreams import DAY, NEXT, S1, answer
 from test_ai_memories import op, project
 
 from tkn_genai_chat_note.ai_daily_generation import DailyProfile
-from tkn_genai_chat_note.ai_dream_generation import validate
+from tkn_genai_chat_note.ai_dream_generation import DreamContractError, validate
 from tkn_genai_chat_note.ai_dream_inventory import _rank
 from tkn_genai_chat_note.ai_dreams import _brief, body, fit
 from tkn_genai_chat_note.ai_memories import INDEX, MemoryPlan
@@ -257,6 +257,36 @@ def test_week_keeps_complete_descriptions_before_extra_observations():
     text = body(rec)
     assert len(text) <= 420 and text.count("差分を確認する") == 4 and text.count("RULES.md") == 4
     assert "配布候補" not in text and len(rec["frictions"]) >= 2
+
+
+def test_week_counts_the_memory_notes_that_do_not_fit():
+    changes = [
+        dict(link=f"20261104T090000+0900_記憶の題{i:02}", action="追加", description="形式を記録する。", destination="")
+        for i in range(12)
+    ]
+    rec = dict(
+        frictions=[],
+        userInsights=[],
+        candidates=[],
+        statisticsLine="統計",
+        memoriesWritten=True,
+        memoryChanges=changes,
+    )
+    fit(rec, 400)
+    text = body(rec)
+    listed = text.count("[[20261104T090000")
+    assert len(text) <= 400 and 0 < listed < 12 and f"- ほか{12 - listed}件" in text
+    assert "[[20261104T090000+0900_記憶の題00]]" in text and len(rec["memoryChanges"]) == 12
+    assert "\n追加\n" in text and "- 追加 [[" not in text
+    # The count may hide another action, so the listed notes are not put under one.
+    mixed = [*changes[:8], *({**c, "action": "除外"} for c in changes[8:])]
+    other = {**rec, "memoryLines": None, "memoryChanges": mixed}
+    fit(other, 400)
+    text = body(other)
+    assert len(text) <= 400 and "ほか" in text and "\n追加\n" not in text and "- 追加 [[" in text
+    # Without room even for the headings, the week is still given up.
+    with pytest.raises(DreamContractError):
+        fit({**rec, "memoryLines": None}, 20)
 
 
 def test_tight_week_keeps_diaries_specific_to_each_event():
