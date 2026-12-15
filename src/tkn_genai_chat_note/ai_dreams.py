@@ -37,6 +37,8 @@ SECTIONS = {
     "userInsights": "本人について分かったこと（推測）",
     "candidates": "記憶に置いたこと",
 }
+# File names shared by many folders: the folder says which document is meant.
+_COMMON_FILE = re.compile(r"(?:SKILL|README|AGENTS|CLAUDE|CHANGELOG)\.md(?![A-Za-z0-9_-]|\.\w)", re.IGNORECASE)
 
 
 def _weeks(week: str | None, weeks: int, today: date, dry: bool) -> list[date]:
@@ -70,8 +72,11 @@ def statistic(notes: list[Row], t: Row, delta: Row) -> str:
 
 
 def _brief(item: Row, width: int) -> str:
+    def flat(text: str) -> str:
+        return " ".join(_plain(text).split())
+
     def shorten(text: str, size: int) -> str:
-        line = " ".join(_plain(text).split())
+        line = flat(text)
         return line if len(line) <= size else line[: size - 1] + "…"
 
     text = shorten(item["description"], width)
@@ -83,8 +88,25 @@ def _brief(item: Row, width: int) -> str:
     # Show the document or Skill before its section and folder.
     target_width = max(10, (width * 2 + 2) // 3)
     if width <= 32 or len(target) > target_width:
-        target = target.partition("「")[0].strip().rsplit("/", 1)[-1]
-        if "Skill " in target:
+        # Backticks around a path would hide where it ends.
+        cut = target.partition("「")[0].replace("`", "").strip()
+        # A folder's trailing slash ends the path, whatever slashes the note after it holds.
+        end = re.search(r"(?<=\S)/(?=[\s（(])", cut)
+        if end:
+            head, target = cut[: end.start()], cut[end.end() :]
+        else:
+            head, _, target = cut.rpartition("/")
+        folder = head.rpartition("/")[2]
+        common = _COMMON_FILE.match(target)
+        named = f"{folder}/{target}"
+        # The text after a folder's trailing slash names no document, and a bare README.md could be any.
+        # A shared file name gets its folder only where the line has room and the name stays whole.
+        # A slash after a space separates words and is no path.
+        path = bool(folder.strip()) and not folder[-1].isspace()
+        whole = common and (len(flat(named)) <= target_width or len(flat(f"{folder}/{common[0]}")) < target_width)
+        if path and (end or not target or (width > 32 and whole)):
+            target = named
+        elif "Skill " in target:
             target = "Skill " + target.rsplit("Skill ", 1)[1]
     arrow = " → " if width > 32 else "→"
     return f"{text}{arrow}{shorten(target, target_width)}"

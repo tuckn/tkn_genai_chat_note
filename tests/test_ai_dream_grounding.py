@@ -10,7 +10,7 @@ from test_ai_memories import op, project
 from tkn_genai_chat_note.ai_daily_generation import DailyProfile
 from tkn_genai_chat_note.ai_dream_generation import validate
 from tkn_genai_chat_note.ai_dream_inventory import _rank
-from tkn_genai_chat_note.ai_dreams import body, fit
+from tkn_genai_chat_note.ai_dreams import _brief, body, fit
 from tkn_genai_chat_note.ai_memories import INDEX, MemoryPlan
 from tkn_genai_chat_note.vault_actions import _frontmatter
 
@@ -148,6 +148,61 @@ def test_short_week_keeps_each_summary_and_destination():
     text = body(rec)
     assert len(text) <= 230 and text.count("形式を記録する") == 4 and text.replace("→ ", "→").count("→AGENTS.md") == 4
     assert "配布候補" not in text and text.count("[[記憶") == 4
+
+
+SECTIONS_FOLDER = "repo/user/instructions/sections/ の配備環境に関する共通指示の節"
+
+
+@pytest.mark.parametrize(
+    ("destination", "width", "shown"),
+    [
+        # A file name shared by many folders keeps the folder that tells which one.
+        ("repo/user/skills/draw-figures/SKILL.md の手順6「素材と照合する」", 60, " → draw-figures/SKILL.md の手順6"),
+        (
+            "some-repository/README.md の管理と配備の方針を説明する節の後半",
+            60,
+            " → some-repository/README.md の管理と配備の方針を説明す…",
+        ),
+        # A folder written with a trailing slash stays in sight, even in a tight week.
+        (SECTIONS_FOLDER, 60, " → sections/ の配備環境に関する共通指示の節"),
+        (SECTIONS_FOLDER, 24, "→sections/ の配備環境…"),
+        # A distinctive file name needs no folder, and a tight week spends none on a shared one.
+        ("repo/docs/reference/explanation-style-guide.md の「図を使う条件」", 60, " → explanation-style-guide.md の"),
+        ("repo/user/skills/draw-figures/SKILL.md の手順6", 24, "→SKILL.md の手順6"),
+        ("docs/AGENTS.md", 60, " → docs/AGENTS.md"),
+        # The folder is added only if the file name stays whole, and it keeps its own spaces.
+        (
+            "deep/path/abcdefghijklmnopq/README.md の管理・配備方針を説明する節",
+            40,
+            " → README.md の管理・配備方針を説明する節",
+        ),
+        ("repo/docs/abcdefghijklmnopq/README.md", 40, " → abcdefghijklmnopq/README.md"),
+        (
+            "User Guides/README.md の配備方針を説明する節の全体と後半のまとめ",
+            60,
+            " → User Guides/README.md の配備方針を説明する節の全体と後半…",
+        ),
+        ("User Guides/", 24, "→User Guides/"),
+        # A file that only starts like a shared name, and a slash between words, are left as they were.
+        ("deep/path/abcdefghijklmnop/README.md.bak の節", 40, " → README.md.bak の節"),
+        ("deep/path/abcdefghijklmnop/README.md.旧版 の節", 40, " → README.md.旧版 の節"),
+        ("README.md / deployment", 24, "→deployment"),
+        (
+            "README.md /AGENTS.md の配備方針を説明する節の全体と後半のまとめ",
+            60,
+            " → AGENTS.md の配備方針を説明する節の全体と後半のまとめ",
+        ),
+        # The note after a folder may mention a Skill or hold a slash without replacing the folder.
+        ("repo/user/instructions/sections/ Skill deployment guidance", 40, " → sections/ Skill deployment…"),
+        ("repo/user/instructions/sections/ 配備/運用に関する共通指示", 24, "→sections/ 配備/運用…"),
+        # A bracket or backticks right after the trailing slash end the path as a space does.
+        ("repo/user/instructions/sections/（配備/運用の方針）", 24, "→sections/（配備/運用…"),
+        ("`repo/user/instructions/sections/` の配備環境の節", 24, "→sections/ の配備環境…"),
+    ],
+)
+def test_long_destination_still_names_its_document(destination, width, shown):
+    line = _brief({"description": "説明", "destination": destination}, width)
+    assert line == "説明" + shown
 
 
 def test_index_warns_at_actual_line_boundary(tmp_path):
