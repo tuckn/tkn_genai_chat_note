@@ -185,6 +185,11 @@ def build_parser() -> argparse.ArgumentParser:
     weekly.add_argument("--no-cache", action="store_true", help="Generate fresh responses")
     weekly.add_argument("--no-memories", "--no-proposals", action="store_true", help="Build the weekly note only")
     weekly.add_argument("--no-raw-drilldown", action="store_true", help="Skip the second evidence pass")
+    weekly.add_argument(
+        "--fresh",
+        action="store_true",
+        help="Take out the open, unedited memories each week added before, then build them again from the diaries",
+    )
     usage_report = commands.add_parser("build-report", help="Build an offline token usage and reference-cost report")
     usage_report.add_argument("--dry-run", action="store_true", help="Aggregate without writing or opening")
     usage_report.add_argument("--no-open", action="store_true", help="Write the report without opening a browser")
@@ -429,7 +434,13 @@ def _run(args: argparse.Namespace, pending: list[dict[str, Any]], targets: dict[
 
         result = build_ai_dreams(config, week=args.week, weeks=args.weeks, dry_run=args.dry_run,
                                  no_cache=args.no_cache, no_memories=args.no_memories,
-                                 no_raw_drilldown=args.no_raw_drilldown)
+                                 no_raw_drilldown=args.no_raw_drilldown, fresh=args.fresh,
+                                 profile=getattr(args, "profile", None))
+        key = "wouldRemoveMemories" if args.dry_run else "removedMemories"
+        removed = [name for week in result["weeks"] for name in week.get(key, [])]
+        if removed:
+            LOGGER.info("Memories %s for --fresh: %s",
+                        "to take out" if args.dry_run else "taken out", ", ".join(removed))
         save(result)
         LOGGER.info("Weekly reflections: %s. Report: %s", result["notes"], result["reportPath"])
         return 0 if result["complete"] else 2

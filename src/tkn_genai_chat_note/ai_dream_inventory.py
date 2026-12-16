@@ -64,12 +64,18 @@ def _terms(text: str) -> set[str]:
 
 
 def references(
-    config: AppConfig, catalog: Row, actions: list[ActionNote], warnings: list[str], rows: list[Row]
+    config: AppConfig,
+    catalog: Row,
+    actions: list[ActionNote],
+    warnings: list[str],
+    rows: list[Row],
+    hidden: frozenset[Path] = frozenset(),
 ) -> dict[str, Row]:
     vault = config.vault.root
     assert vault
     refs: dict[str, Row] = {}
     seen: set[tuple[str, Path]] = set()
+    hidden = frozenset(p.resolve() for p in hidden)
 
     def add(label: str, body: str, project: str = "", *, action: bool = False) -> None:
         if body.strip():
@@ -82,6 +88,8 @@ def references(
 
     def load(path: Path, label: str, *, local: bool = True, project: str = "") -> None:
         resolved = path.resolve()
+        if resolved in hidden:
+            return
         if (project, resolved) in seen or (local and not resolved.is_relative_to(vault.resolve())):
             return
         if path.suffix.lower() != ".md" or not path.is_file():
@@ -279,9 +287,11 @@ def organize(
     actions: list[ActionNote],
     memories: dict[str, Row],
     warnings: list[str],
+    hidden: frozenset[Path] = frozenset(),
 ) -> tuple[list[Row], list[Row], dict[str, Row], frozenset[str]]:
     rows = changes(gen.config, monday, warnings)
-    refs = references(gen.config, catalog, actions, warnings, rows)
+    # Memories a fresh build takes out are still on disk until it publishes; do not read them back.
+    refs = references(gen.config, catalog, actions, warnings, rows, hidden)
     chats: dict[str, Row] = {}
     diaries = []
     for d in notes:

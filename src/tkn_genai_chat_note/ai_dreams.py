@@ -21,7 +21,7 @@ from .ai_dream_generation import DreamContractError, Generation, drilldown_room
 from .ai_dream_history import adoption, baton, change_summary
 from .ai_dream_input import Row, catalog, contained, differences, discover, metrics, signals, week_name
 from .ai_dream_inventory import CATEGORIES, organize
-from .ai_memories import MemoryPlan, safe_target
+from .ai_memories import INDEX, MemoryPlan, safe_target
 from .api_inference import ApiClient
 from .config import AppConfig
 from .generation_usage import usage_totals
@@ -321,6 +321,7 @@ class WeeklyNotes(NoteState):
         self.vault = config.vault.root
         self.hashes = contained(state_root, "memory-ownership.json")
         self.overlay: dict[str, bytes] = {}
+        self.removed: set[str] = set()
         self.data = contained(config.processes.data_root, "ai-dreams")
         self.intent = contained(state_root, "note-edit.json")
         if self.intent.is_file():
@@ -362,14 +363,21 @@ class WeeklyNotes(NoteState):
                 return False
             path = safe_target(self.config, item["relative"])
             current = _read(path)
-            content = item["content"].encode()
+            content = item["content"].encode() if item["content"] is not None else None
             if current == content:
                 continue
             if (_sha256(current) if current is not None else None) != item["before"]:
                 return False
-            ready.append((path, content, current))
-        for path, content, current in ready:
-            if _replace_if_unchanged(path, content, current) != "written":
+            ready.append((path, content, current, item.get("backup")))
+        for path, content, current, backup in ready:
+            if content is None:
+                # A fresh build takes out a note it owns: keep a copy, then remove it if still unchanged.
+                assert current is not None and backup
+                atomic_write_bytes(contained(self.intent.parent, backup), current)
+                if _read(path) != current:
+                    return False
+                path.unlink()
+            elif _replace_if_unchanged(path, content, current) != "written":
                 return False
         atomic_write_json(self.hashes, intent["hashes"])
         self._finish(intent, False)
@@ -419,6 +427,15 @@ class WeeklyNotes(NoteState):
                         "content": b.decode(),
                     }
                 )
+            for name, old in plan.removed.items():
+                edits.append(
+                    {
+                        "relative": plan.dir + "/" + name,
+                        "before": _sha256(old),
+                        "content": None,
+                        "backup": f"removed/{_sha256(old)[:16]}/{name}",
+                    }
+                )
             edits.append({"relative": relative, "before": intent["before"], "content": content.decode()})
             self.check_destinations([item["relative"] for item in edits])
             intent.update(edits=edits, hashes=plan.ownership)
@@ -452,6 +469,7 @@ def _build_week(
     prior: Row,
     state: WeeklyNotes,
     observed: list[str],
+    fresh: dict[str, Row] | None = None,
 ) -> tuple[Row, Row]:
     run = generation.run
     week = week_name(monday)
@@ -499,13 +517,32 @@ def _build_week(
     settings = config.processes.ai_dreams
     requests_limit = min(5, settings.max_drilldown_requests) if raw and settings.max_drilldown_chars else 0
     plan = (
-        MemoryPlan(config, monday, now, warnings, state.overlay, {k: dict(v) for k, v in state.ownership.items()})
+        MemoryPlan(
+            config,
+            monday,
+            now,
+            warnings,
+            state.overlay,
+            {k: dict(v) for k, v in state.ownership.items()},
+            frozenset(state.removed),
+        )
         if apply
         else None
     )
+    removed = plan.drop_weeks(fresh) if plan and fresh else []
     judgments = plan.decisions() if plan else {}
     reference = baton(monday, prior, judgments, [], reviewed_on=now.date())
-    allowed = catalog(config, notes, stats.conversations, actions, warnings)
+    # A fresh run hides what it takes out, also what an earlier week of the same dry run took out.
+    hidden = (
+        frozenset(
+            contained(root, plan.dir + "/" + name)
+            # The index on disk still names what is taken out.
+            for name in [*plan.removed, *plan.hidden, *([INDEX] if plan.removed else [])]
+        )
+        if plan
+        else frozenset()
+    )
+    allowed = catalog(config, notes, stats.conversations, actions, warnings, hidden)
     payload = {
         "week": week,
         "dailies": notes,
@@ -556,7 +593,15 @@ def _build_week(
         record["aiDailies"] = [{k: n[k] for k in ("id", "agent", "date", "stem", "path")} for n in notes]
         if plan:
             rows, ops, chats, visible = organize(
-                generation, monday, notes, record, allowed, actions, plan.directory(), warnings
+                generation,
+                monday,
+                notes,
+                record,
+                allowed,
+                actions,
+                plan.directory(),
+                warnings,
+                hidden,
             )
             record["inventoryEnabled"] = bool(config.memory_sources)
             named_week = all(_has_field(loc.filename, field) for field in ("isoyear", "isoweek"))
@@ -592,7 +637,7 @@ def _build_week(
             return {**report, "note": "deferred", "reason": "a proposed target moved during generation"}, {}
     if _read(target) != seen:
         return {**report, "note": "deferred", "reason": "weekly note changed during generation"}, {}
-    if plan and (plan.snapshot() | state.overlay) != plan.before:
+    if plan and plan.current() != plan.before:
         return {**report, "note": "deferred", "reason": "memory folder changed during generation"}, {}
     content = render(config, loc, record, notes, target.stem, identity)
     if seen and seen != content:
@@ -607,18 +652,23 @@ def _build_week(
         if plan:
             state.check_destinations([relative, *(f"{plan.dir}/{name}" for name in plan.files)])
             state.overlay.update(plan.files)
+            state.removed.update(plan.removed)
             state.ownership = plan.ownership
             for name, b in plan.files.items():
                 atomic_write_bytes(contained(run / "notes", plan.dir + "/" + name), b)
         preview = contained(run / "notes", relative)
         atomic_write_bytes(preview, content)
         report.update(note=status if status == "unchanged" else "would-" + status, previewPath=str(preview))
+        if removed:
+            report["wouldRemoveMemories"] = removed
     else:
         if not state.publish(relative, monday, record, identity, seen, content, plan):
             return {**report, "note": "deferred", "reason": "weekly note changed before replacement"}, {}
         report.update(
             note={"create": "created", "rebuild": "rebuilt", "unchanged": "unchanged"}[status], notePath=str(target)
         )
+        if removed:
+            report["removedMemories"] = removed
     return report, record
 
 
@@ -632,6 +682,8 @@ def build_ai_dreams(
     no_proposals: bool = False,
     no_raw_drilldown: bool = False,
     no_memories: bool = False,
+    fresh: bool = False,
+    profile: str | None = None,
     now: datetime | None = None,
 ) -> Row:
     vault = config.vault.root
@@ -641,6 +693,13 @@ def build_ai_dreams(
     now = (now or datetime.now(zone)).astimezone(zone)
     dates = _weeks(week, weeks, now.date(), dry_run)
     settings = config.processes.ai_dreams
+    if profile is not None and profile not in config.genai_profiles:
+        raise PipelineError(f"unknown GenAI profile: {profile!r}")
+    if fresh and not (config.vault.ai_memories and not (no_memories or no_proposals)):
+        raise PipelineError("--fresh needs memory output: set vault.ai_memories and drop --no-memories")
+    if fresh and weeks != 1:
+        # Weeks share links and the open candidate limit; rebuild them fresh one at a time.
+        raise PipelineError("--fresh builds one week at a time: drop --weeks")
     cache = config.cache_root / "ai-dreams" if settings.cache and not no_cache else None
     paths = PathText(config.path_aliases)
     extra = (("weekly response cache", cache),) if cache else ()
@@ -661,15 +720,24 @@ def build_ai_dreams(
                 raise PipelineError("vault.actions.dir leaves vault.root")
             loaded, issues, _, _ = load_link_actions(config, paths)
             actions = [a for a in loaded if a.path.resolve().is_relative_to(action_root.resolve()) and not a.issues]
-        name = settings.genai_profile or config.generation.genai_profile
-        profile = config.generation.model_copy(update={"genai_profile": name})
-        inference = config.model_copy(update={"generation": profile}).inference_config()
+        name = profile or settings.genai_profile or config.generation.genai_profile
+        selected = config.generation.model_copy(update={"genai_profile": name})
+        inference = config.model_copy(update={"generation": selected}).inference_config()
         api = ApiClient(inference, schema_name="ai_dream") if inference.inference_options.get("limits") else None
         if api:
             stack.callback(api.close)
         gen = Generation(config, inference, DailyProfile.load(settings.language, "ai-dreams"), run, cache, api)
         results = []
         chain: dict[date, Row] = {}
+        fresh_links: dict[str, Row] = {}
+        if fresh:
+            for monday in dates:
+                added = _memory_history(_record(state.data, monday)).get("memoryChanges", [])
+                fresh_links.update(
+                    (c["link"], {**c, "week": week_name(monday)})
+                    for c in added
+                    if isinstance(c, dict) and c.get("action") == "追加" and isinstance(c.get("link"), str)
+                )
         data_root = state.data
         observed = []
         if apply:
@@ -695,6 +763,7 @@ def build_ai_dreams(
                 prior=prior or {},
                 state=state,
                 observed=observed,
+                fresh=fresh_links or None,
             )
             result.update(gen.counts - before)
             results.append(result)

@@ -225,8 +225,13 @@ Old weekly records with `text`, `candidates` and `proposalId` can still seed the
 Each file is named once, using local creation time with the configured offset and a sanitized title,
 for example `20261207T060000+0900_Lookup order.md`. The name is under 200 UTF-8 bytes including
 the extension. The writer replaces Windows-reserved characters, controls and WikiLink delimiters
-with underscores, trims trailing dots and spaces and adds a suffix on collision. It never renames or
-deletes a memory. Frontmatter keys appear in this order.
+with underscores, trims trailing dots and spaces and adds a suffix on collision. It never renames a
+memory. It deletes one only with `ai-dreams build --fresh`, and only a memory the rebuilt week added
+(as listed in that week's record) that is still `open`, unedited since the writer last saved it, and
+untouched by a later week. A copy goes to `processes.state_root/ai-dreams/removed/` first, and the
+weekly report lists the removed names under `removedMemories` (`wouldRemoveMemories` in a dry run).
+"Unedited" compares the whole file with the writer's last save; for a memory saved before that hash
+was kept, it requires an unreviewed, undecided note without tags. Frontmatter keys appear in this order.
 
 ```yaml
 type: aiMemory

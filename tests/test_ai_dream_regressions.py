@@ -318,6 +318,91 @@ def test_rebuilding_a_week_keeps_the_memories_it_placed(tmp_path, monkeypatch):
     assert f"[[{removed.stem}]]" not in text and sum(link in text for link in links) == 1
 
 
+@pytest.mark.parametrize("file_hash", [True, False])
+def test_fresh_rebuild_replaces_only_the_open_unedited_memories_the_week_added(tmp_path, monkeypatch, file_hash):
+    cfg, folder = project(tmp_path)
+    first_ops = [op("入口"), op("線", "tendency"), op("色", "fact"), op("型", "fact"), op("名", "fact")]
+    offline(monkeypatch, model(first_ops))
+    assert run(cfg)["complete"]
+    hashes = cfg.processes.state_root / "ai-dreams/memory-ownership.json"
+    if not file_hash:
+        # Notes written before the whole-file hash was kept are judged by their Frontmatter.
+        saved = read(hashes)
+        assert all(item.pop("fileHash") for item in saved.values())
+        hashes.write_text(json.dumps(saved), encoding="utf8")
+    first = memories(folder)
+    by_title = {meta["title"]: path for path, meta in first.items()}
+    # A person edits one note and decides another. Both stay through a fresh build.
+    edited = by_title["線"]
+    edited.write_text(edited.read_text(encoding="utf8") + "\n本人のメモ\n", encoding="utf8")
+    decided = by_title["色"]
+    decided.write_text(
+        decided.read_text(encoding="utf8").replace("memoryStatus: open", "memoryStatus: rejected"), encoding="utf8"
+    )
+    # A change to the Frontmatter alone is a person's hand too.
+    tagged = by_title["型"]
+    tagged.write_text(tagged.read_text(encoding="utf8").replace("tags: []", "tags: [mine]"), encoding="utf8")
+    # So is a new title, which an older note without the whole-file hash shows only by its file name.
+    renamed = by_title["名"]
+    renamed.write_text(renamed.read_text(encoding="utf8").replace('title: "名"', 'title: "新しい名"'), encoding="utf8")
+    gone = by_title["入口"]
+    # A plain rebuild that refreshes the notes keeps the person's changes recognized.
+    refresh(cfg)
+    offline(monkeypatch, model(first_ops))
+    assert run(cfg, no_cache=True)["complete"]
+    assert "mine" in tagged.read_text(encoding="utf8")
+    marks = read(hashes)
+    assert marks[first[tagged]["noteId"]].get("handEdited") and marks[first[renamed]["noteId"]].get("handEdited")
+    before = gone.read_bytes()
+    refresh(cfg)
+    calls = offline(monkeypatch, model([op("索引", "candidate")]))
+    preview = run(cfg, dry_run=True, fresh=True, no_cache=True)
+    assert preview["weeks"][0]["wouldRemoveMemories"] == [gone.name] and gone.exists()
+    assert "removedMemories" not in preview["weeks"][0]
+    # The model is not shown the note it would otherwise see and match.
+    shown = [p["memories"] for _, _, p in calls if "memories" in p]
+    assert shown and all("入口" not in json.dumps(m, ensure_ascii=False) for m in shown)
+    preview_index = Path(preview["reportPath"]).parent / "notes/fleeting/aiMemories" / INDEX
+    assert gone.stem not in preview_index.read_text(encoding="utf8")
+
+    refresh(cfg)
+    report = run(cfg, fresh=True, no_cache=True)
+    assert report["complete"] and report["weeks"][0]["removedMemories"] == [gone.name]
+    after = memories(folder)
+    titles = {meta["title"] for meta in after.values()}
+    assert not gone.exists() and {"線", "色", "型", "索引"} <= titles and len(after) == 5
+    backup = next((cfg.processes.state_root / "ai-dreams/removed").rglob(gone.name))
+    assert backup.read_bytes() == before
+    text = (cfg.vault.root / f"ai-dreams/2026/{WEEK} AI.md").read_text(encoding="utf8")
+    assert f"[[{gone.stem}]]" not in text
+    assert gone.stem not in (folder / INDEX).read_text(encoding="utf8")
+    ownership = read(cfg.processes.state_root / "ai-dreams/memory-ownership.json")
+    assert first[gone]["noteId"] not in ownership
+
+
+def test_fresh_needs_memory_output_and_profile_must_exist(tmp_path, monkeypatch):
+    cfg, _ = project(tmp_path)
+    offline(monkeypatch, model([]))
+    with pytest.raises(PipelineError, match="--fresh"):
+        run(cfg, fresh=True, no_memories=True)
+    with pytest.raises(PipelineError, match="one week at a time"):
+        run(cfg, fresh=True, weeks=2)
+    with pytest.raises(PipelineError, match="unknown GenAI profile"):
+        run(cfg, profile="no-such-profile")
+
+
+def test_profile_option_outranks_the_configured_weekly_profile(tmp_path, monkeypatch):
+    cfg, _ = project(tmp_path)
+    base = cfg.genai_profiles[cfg.generation.genai_profile]
+    cfg.genai_profiles["other"] = base.model_copy(
+        update={"bridge": base.bridge.model_copy(update={"model": "other-model"})}
+    )
+    cfg.processes.ai_dreams.genai_profile = cfg.generation.genai_profile
+    calls = offline(monkeypatch, model([]))
+    assert run(cfg, dry_run=True, profile="other")["complete"]
+    assert calls and all(profile.model == "other-model" for profile, _, _ in calls)
+
+
 @pytest.mark.parametrize("later", ["M1", "M2"])
 def test_past_merge_protects_both_sides(tmp_path, later):
     planner = plan(tmp_path)

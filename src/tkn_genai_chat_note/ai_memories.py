@@ -183,6 +183,7 @@ class MemoryPlan:
         warnings: list[str],
         overlay: dict[str, bytes],
         ownership: Row,
+        removed: frozenset[str] = frozenset(),
     ) -> None:
         assert config.vault.ai_memories
         self.dir = config.vault.ai_memories.dir
@@ -195,7 +196,13 @@ class MemoryPlan:
         self.monday = monday
         self.warnings = warnings
         self.ownership = ownership
-        self.before = self.snapshot() | overlay
+        self.overlay = overlay
+        # Names an earlier --fresh week of the same dry run took out.
+        self.hidden = removed
+        self.removed: dict[str, bytes] = {}
+        # The whole-file hashes as this batch found them, before any save of this run replaces them.
+        self.found = {k: dict(v).get("fileHash") for k, v in ownership.items()}
+        self.before = self.current()
         self.files: dict[str, bytes] = {}
         self.notes: dict[str, Row] = {}
         self.index: Row = {}
@@ -239,6 +246,71 @@ class MemoryPlan:
                 raise PipelineError("linked memory note is unsafe")
             result[path.name] = path.read_bytes()
         return result
+
+    def current(self) -> dict[str, bytes]:
+        return {k: v for k, v in (self.snapshot() | self.overlay).items() if k not in self.hidden}
+
+    def drop_weeks(self, links: dict[str, Row]) -> list[str]:
+        """Take out the memories the fresh weeks added, so that this build neither sees nor matches them.
+
+        `links` maps a note's stem to the change the week's record lists it under, with that `week`.
+        Only notes the process still owns unchanged, that are open and that no later week touched, are
+        taken out. Human decisions, human edits (body or Frontmatter) and other weeks' notes stay.
+        """
+        for key, n in list(self.notes.items()):
+            m = n["meta"]
+            saved = self.ownership.get(m["noteId"])
+            change = links.get(Path(n["name"]).stem)
+            if (
+                saved is None
+                or not change
+                or change["week"] != n["week"]
+                or n["week"] != self.week
+                or n["edited"]
+                or m["memoryStatus"] != "open"
+                or not self._untouched(n, saved, change)
+            ):
+                continue
+            del self.notes[key]
+            del self.ownership[m["noteId"]]
+            self.removed[n["name"]] = self.before[n["name"]]
+        self.new_count = sum(item.get("candidateWeek") == self.week for item in self.ownership.values())
+        if self.pending() < self.settings.max_pending_proposals and "open candidate limit reached" in self.warnings:
+            self.warnings.remove("open candidate limit reached")
+        return sorted(self.removed)
+
+    def _untouched(self, n: Row, saved: Row, change: Row | None = None) -> bool:
+        # Judge the file as it was found, not the metadata this run is about to write.
+        m = _frontmatter(self.before[n["name"]].decode("utf-8-sig"))[0]
+        if saved.get("handEdited"):
+            return False
+        found = self.found.get(n["meta"]["noteId"])
+        if found:
+            return bool(found == _sha256(self.before[n["name"]]))
+        # Notes saved before the file hash was kept: refuse any sign of a person's hand. The title must
+        # still give the file name, and the description and destination what the week's record logged.
+        try:
+            created = datetime.fromisoformat(str(m["created"]))
+        except (KeyError, ValueError):
+            return False
+        named = filename(created, m["title"])[:-3]
+        return (
+            n["name"][:-3] == named or re.fullmatch(re.escape(named) + r"_\d+", n["name"][:-3]) is not None
+        ) and (
+            change is None
+            or (
+                change.get("description") == redact(m["description"])
+                and change.get("destination", "") == redact(m.get("proposedTarget") or "")
+            )
+        ) and (
+            m["memoryStatus"] == "open"
+            and m.get("reviewStatus") == "unreviewed"
+            and not m.get("appliedTo")
+            and not m.get("decidedAt")
+            and not m.get("decisionReason")
+            and not m.get("tags")
+            and str(m.get("generator", "")).startswith("tkn-genai-chat-note")
+        )
 
     def pending(self) -> int:
         return sum(
@@ -286,7 +358,12 @@ class MemoryPlan:
             meta["reviewStatus"] = "unreviewed"
             saved["bodyHash"] = _sha256(n["body"].encode())
         n["week"] = saved["week"] = max(self.week, n["week"])
+        prior = self.before.get(name)
+        if prior is not None and not self._untouched(n, saved) and not why:
+            # A person's change to the Frontmatter stays a person's change after this save.
+            saved["handEdited"] = True
         self.files[name] = dump(meta, n["body"])
+        saved["fileHash"] = _sha256(self.files[name])
         labels = {"candidate": "配布候補", "hypothesis": "未確認の仮説", "fact": "事実", "tendency": "観察中"}
         self.changes[name] = {
             "label": "索引から除外" if why else labels[meta["memoryKind"]],

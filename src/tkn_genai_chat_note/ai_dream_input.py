@@ -166,12 +166,14 @@ def resolve_action(name: str | None, actions: list[ActionNote]) -> ActionNote | 
 
 
 def catalog(config: AppConfig, diaries: list[Row], rows: list[Row], actions: list[ActionNote],
-            warnings: list[str]) -> Row:
+            warnings: list[str], hidden: frozenset[Path] = frozenset()) -> Row:
     root = config.vault.root
     assert root is not None
     self_notes = []
+    # Memories a fresh build takes out must not be offered as destinations.
+    hidden = frozenset(p.resolve() for p in hidden)
     for path in sorted({p for pattern in config.vault.dreams.self_notes for p in root.glob(pattern)}):
-        if path.is_file() and path.resolve().is_relative_to(root.resolve()):
+        if path.is_file() and path.resolve().is_relative_to(root.resolve()) and path.resolve() not in hidden:
             try:
                 meta, _, _ = _frontmatter(path.read_text(encoding="utf-8-sig"))
             except (OSError, UnicodeError) as exc:
