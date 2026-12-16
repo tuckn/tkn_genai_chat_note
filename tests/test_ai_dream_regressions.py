@@ -254,7 +254,7 @@ def test_rebuilding_past_week_only_adds_links_to_newer_memory(tmp_path, monkeypa
         if "excerpts" in payload:
             ids = {v["title"]: k for k, v in payload["memories"].items()}
             operations = [
-                op("入口", content="古い手順", description="以前の説明", destination="古い文書"),
+                op("入口", conclusion="古い手順", description="以前の説明", destination="古い文書"),
                 op("別の題", op="update", target=ids["入口"]),
                 op("線", op="promote", target=ids["線"]),
                 op("線", "tendency", op="retire", target=ids["線"]),
@@ -435,7 +435,7 @@ def test_weekly_only_rebuild_keeps_inventory_and_observation(tmp_path, monkeypat
     assert run(cfg, week="2026-W46")["zeroAdoptionAlert"]
 
 
-@pytest.mark.parametrize("field", ["title", "description", "content"])
+@pytest.mark.parametrize("field", ["title", "description", "conclusion"])
 def test_diary_only_update_matches_survivor_after_merge(tmp_path, field):
     planner = plan(tmp_path)
     inputs = {"D1": dict(link="日記", body="観察", agent="Codex")}
@@ -452,7 +452,7 @@ def test_diary_only_update_matches_survivor_after_merge(tmp_path, field):
         mergeFrom=["M1"],
         chatIds=[],
         description="保存手順",
-        content="名前を決めてから保存する。",
+        conclusion="名前を決めてから保存する。",
     )
     merge[field] = original[field]
     assert not planner._operation(merge, inputs, {}, {})
@@ -467,7 +467,7 @@ def test_diary_only_update_matches_survivor_after_merge(tmp_path, field):
         target="M2",
         chatIds=[],
         description="出力形式",
-        content="保存前に形式を選ぶ。",
+        conclusion="保存前に形式を選ぶ。",
     )
     update[field] = original[field]
     assert not reloaded._operation(update, inputs, {}, {})
@@ -566,10 +566,12 @@ def test_colliding_planned_notes_are_rejected_before_publication(tmp_path, monke
         ("上限を42件から3件に減らす。", "試した。", True),
     ],
 )
-def test_proposed_setting_is_not_an_observed_quantity(tmp_path, change, evidence, allowed):
+@pytest.mark.parametrize("field", ["change", "conclusion"])
+def test_proposed_setting_is_not_an_observed_quantity(tmp_path, change, evidence, allowed, field):
+    # A candidate's conclusion states the proposed change as well.
     planner = plan(tmp_path)
     outcome = planner._operation(
-        op(change=change, chatIds=[]), {"D1": dict(body=evidence, link="記録", agent="Codex")}, {}, {}
+        op(**{field: change}, chatIds=[]), {"D1": dict(body=evidence, link="記録", agent="Codex")}, {}, {}
     )
     assert outcome == ("" if allowed else "quantity absent from cited evidence")
     assert bool(planner.files) == allowed

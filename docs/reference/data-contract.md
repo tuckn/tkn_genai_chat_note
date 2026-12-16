@@ -253,8 +253,13 @@ noteId: "c8225a62-e2e3-4a30-943d-c14dd3e79327"
 
 - `fact` records a cross-project fact, `tendency` a recurring observation, `hypothesis` an
   unconfirmed inference about the user, and `candidate` a proposed edit. Only the latter two have
-  a non-empty `proposedTarget`. A tendency can become a candidate in place. Body headings are
-  `## 内容` and `## 根拠`, followed by `## 変える案` for a candidate. Diary links and agent/session
+  a non-empty `proposedTarget`. A tendency can become a candidate in place. The body puts the
+  conclusion first, in this order: `## 結論`, `## 背景` (scene and current state), `## 課題`
+  (what goes wrong and why), `## 論点` (bullets the person checks before deciding), `## 変える案`
+  (candidates only, `<destination> — <change>`) and `## 根拠`. Only `## 結論` and `## 根拠` are
+  always present; the planner omits empty sections. A hypothesis conclusion starts with
+  `未確認の推測。`. Notes written before 2026-12-16 use `## 内容`, `## 根拠` and `## 変える案`;
+  the planner reads both layouts and writes the new one whenever it rewrites a body. Diary links and agent/session
   strings come from validated current diary IDs, cited sessions and frozen change evidence.
   Each note covers a single issue. Inventory sources appear under `## 根拠` with the change
   date, agent, project (or configured source if unknown) and Memory name. Their recorded sessions

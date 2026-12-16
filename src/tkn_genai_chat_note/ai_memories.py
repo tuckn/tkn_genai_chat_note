@@ -27,6 +27,50 @@ KINDS = ("candidate", "hypothesis", "tendency", "fact")
 INVALID = re.compile(r'[<>:"/\\|?*#^\[\]\x00-\x1f\x7f-\x9f]')
 THIRD_PARTY = re.compile(r"(?:第三者|同僚|上司|部下|顧客|彼女|彼|[一-龥]{1,4}さん)(?:は|が|の性格|の好み)")
 LINKS = ("aiDailies", "aiDreams", "chatLogs")
+TEXTS = ("title", "description", "conclusion", "background", "problem", "reason", "change", "destination")
+UNCONFIRMED = "未確認の推測。"
+
+
+def _section(body: str, heading: str) -> str:
+    """Return one level-two section; notes before 2026-12-16 used ## 内容 for the conclusion."""
+    # A body edited on Windows can keep CRLF; read it without changing it.
+    match = re.search(rf"^## {heading}[ \t]*\r?$", body, re.M)
+    if not match:
+        return ""
+    text = re.split(r"^## ", body[match.end() :], maxsplit=1, flags=re.M)[0]
+    return "\n".join(line.rstrip() for line in text.strip().splitlines())
+
+
+def _lead(body: str) -> str:
+    text = _section(body, "結論") or _section(body, "内容")
+    return text.removeprefix(UNCONFIRMED).strip()
+
+
+def _same_body(body: str, op: Row) -> bool:
+    """Exact matches only. A conclusion alone can recur with another scene or cause."""
+    conclusion, background = _plain(op["conclusion"]), _plain(op["background"])
+    if not _section(body, "結論"):
+        # The former ## 内容 carried the conclusion and the scene in one paragraph.
+        return _lead(body) in {conclusion, conclusion + background, f"{conclusion} {background}".strip()}
+    if not (background or op["problem"]):
+        return False  # A candidate's conclusion is its proposal, which may target another project.
+    return (_lead(body), _section(body, "背景"), _section(body, "課題")) == (
+        conclusion,
+        background,
+        _plain(op["problem"]),
+    )
+
+
+def render_body(kind: str, op: Row, refs: list[str]) -> str:
+    """Conclusion first, then what a reviewer needs to decide, then the evidence."""
+    lead = (UNCONFIRMED if kind == "hypothesis" else "") + _plain(op["conclusion"])
+    parts = [("結論", lead), ("背景", _plain(op["background"])), ("課題", _plain(op["problem"]))]
+    parts.append(("論点", "\n".join(f"- {_plain(i)}" for i in op["issues"])))
+    if kind == "candidate":
+        parts.append(("変える案", f"{_plain(op['destination'])} — {_plain(op['change'])}"))
+    evidence = _plain(op["reason"]) + "\n" + "".join(f"- {ref}\n" for ref in refs)
+    parts.append(("根拠", evidence.strip()))
+    return "".join(f"\n## {heading}\n\n{text}\n" for heading, text in parts if text)
 
 
 def filename(now: datetime, title: str, suffix: str = "") -> str:
@@ -76,12 +120,17 @@ QUANTITY = re.compile(r"(?<![\d.])\d+(?:\.\d+)?\s*(?:件|回|秒|分間|時間|�
 # A proposed threshold is not an observation. Require a local measurement
 # label or a completed result, not just a number somewhere in the proposal.
 MEASURED = re.compile(r"(?:実測(?:値|結果)?|計測結果|測定結果)(?:は|が|で|[:：])?\s*(?:約|平均)?\s*$")
+# A stated current value, limits included: "現行の上限は42件", "現行のルールでは3回以内".
+# "現行の上限を3件に変更する" names the new value and is left out.
+CURRENT = re.compile(r"(?:現行|現在|今)(?:の[^。、\sをにへ]{1,12})?(?:は|が|では|[:：])\s*(?:約)?\s*$")
+# A value inside a question to check is not asserted: "42件減ったのかを確かめる".
+QUESTION = re.compile(r"[^。]*?(?:のか|か(?:を|どうか|は|。|$))")
 THRESHOLD = re.compile(r"\s*(?:以下|以上|未満|以内|までに|を目標|を上限|を下限|を超えたら)")
 OUTCOME = re.compile(
     r"\s*(?:に|で|まで|を|だけ|ほど|も)?"
     r"(?:減った|増えた|かかった|掛かった|だった|となった|なった|かかりました|でした"
     r"|(?:減少|削減|増加|低下|上昇|短縮|改善|完了|終了|成功|失敗|発生|記録|確認|観測|計測|測定)(?:した|された|しました))"
-    r"(?!ら|場合|と仮定|としたら|とすれば)"
+    r"(?!ら|か|のか|場合|と仮定|としたら|とすれば)"
 )
 
 
@@ -92,12 +141,21 @@ def _unverified_number(op: Row, diaries: list[Row], sources: list[Row]) -> bool:
     def numbers(text: str) -> set[str]:
         return {normalized(value) for value in QUANTITY.findall(text)}
 
-    claims = numbers(" ".join(op[k] for k in ("title", "description", "content", "reason")))
-    if op["kind"] == "candidate":
-        change = op["change"]
+    # A candidate's conclusion states the proposed change, like op["change"], and
+    # the issues are conditions to check. Only labelled or completed values count there.
+    proposals = ("conclusion", "change") if op["kind"] == "candidate" else ()
+    texts = ("title", "description", "conclusion", "background", "problem", "reason")
+    claims = numbers(" ".join(op[k] for k in texts if k not in proposals))
+    for change in [*(op[k] for k in proposals), *op["issues"]]:
         previous = None
         for match in QUANTITY.finditer(change):
-            measured = MEASURED.search(change, 0, match.start()) and not THRESHOLD.match(change, match.end())
+            if QUESTION.match(change, match.end()):
+                previous = match
+                continue
+            measured = bool(
+                MEASURED.search(change, 0, match.start()) and not THRESHOLD.match(change, match.end())
+                or CURRENT.search(change, 0, match.start())
+            )
             outcome = OUTCOME.match(change, match.end())
             if measured or outcome:
                 claims.add(normalized(match.group()))
@@ -264,21 +322,20 @@ class MemoryPlan:
         for k in sorted(self.notes, key=priority):
             n = self.notes[k]
             m = n["meta"]
-            content = n["body"].partition("## 内容")[2].partition("## 根拠")[0].strip()
-            content = content.removeprefix("未確認の推測。 ").strip()
             if (
                 k in owners
                 or similar(op["title"], m["title"])
                 or similar(op["description"], m["description"])
-                or content == _plain(op["content"])
+                or _same_body(n["body"], op)
             ):
                 return k
         return ""
 
     def _operation(self, op: Row, notes: dict[str, Row], chats: dict[str, Row], rows: dict[str, Row]) -> str:
         verb, kind, target = op["op"], op["kind"], op["target"]
-        for col in ("title", "description", "content", "reason", "change", "destination"):
+        for col in TEXTS:
             op[col] = plain(op[col])
+        op["issues"] = [text for item in op["issues"] if (text := plain(item))]
         if THIRD_PARTY.search(" ".join(str(v) for v in op.values())):
             return "third-party profile"
         if any(i not in notes for i in op["diaryIds"]) or any(i not in rows for i in op["sourceIds"]):
@@ -323,7 +380,7 @@ class MemoryPlan:
         if (
             not sources
             and not op["diaryIds"]
-            or not all(op[k] for k in ("title", "description", "content", "reason"))
+            or not all(op[k] for k in ("title", "description", "conclusion", "reason"))
             or kind == "candidate"
             and not (op["change"] and op["destination"])
         ):
@@ -442,22 +499,18 @@ class MemoryPlan:
             )
             if kind == "hypothesis":
                 m["proposedTarget"] = "reference/selfModel"
-            prefix = "未確認の推測。 " if kind == "hypothesis" else ""
             refs = [
                 *m["aiDailies"],
                 *m["chatLogs"],
                 *(
                     line[2:]
                     for prior in [n, *others]
-                    for line in prior.get("body", "").splitlines()
+                    for line in _section(prior.get("body", ""), "根拠").splitlines()
                     if line.startswith("- Memory ")
                 ),
                 *(_source_line(r) for r in sources),
             ]
-            n["body"] = f"\n## 内容\n\n{prefix}{_plain(op['content'])}\n\n## 根拠\n\n{_plain(op['reason'])}\n"
-            n["body"] += "".join(f"- {ref}\n" for ref in _unique(refs))
-            if kind == "candidate":
-                n["body"] += f"\n## 変える案\n\n{_plain(op['destination'])} — {_plain(op['change'])}\n"
+            n["body"] = render_body(kind, op, _unique(refs))
         for o in others:
             self._retire(o, f"{m['title']} に統合")
         self._save(n, "追加" if not target or n["name"] not in self.before else "更新")

@@ -37,9 +37,12 @@ def op(title="場所", kind="candidate", **kw):
         "kind": kind,
         "title": title,
         "description": title + "の手順",
-        "content": title + "を探すと複数の同名ファイルがある。",
+        "conclusion": title + "を探すと複数の同名ファイルがある。",
+        "background": "入口が2か所にある。",
+        "problem": "どちらを読むかで手順が変わる。",
+        "issues": ["入口の一覧が今もあるか。"],
         "reason": "日記で探索を繰り返した。",
-        "change": "探す前に入口を一覧に追記する。",
+        "change": "探す前に" + title + "の入口を一覧に追記する。",
         "destination": "AGENTS.md",
         "diaryIds": ["D1"],
         "chatIds": ["C1"],
@@ -114,7 +117,11 @@ def test_preview_and_natural_keys(tmp_path, monkeypatch):
         assert m["chatLogs"] == [f"Codex {S1}"] and m["aiDailies"] == ["[[20261104 Codex]]"]
         assert m["aiDreams"] == ["[[2026-W45 AI]]"]
         text = p.read_text(encoding="utf8")
-        assert "## 内容" in text and "## 根拠" in text and ("## 変える案" in text) == (m["memoryKind"] == "candidate")
+        headings = [line[3:] for line in text.splitlines() if line.startswith("## ")]
+        expected = ["結論", "背景", "課題", "論点", *(["変える案"] if m["memoryKind"] == "candidate" else []), "根拠"]
+        assert headings == expected
+        assert "- 入口の一覧が今もあるか。" in text
+        assert ("未確認の推測。" in text) == (m["memoryKind"] == "hypothesis")
         assert f"[[{p.stem}|" in index
     refresh(cfg)
     assert run(cfg)["complete"] and memories(folder) == notes
@@ -365,3 +372,61 @@ def test_duplicates_in_different_projects_and_evidence_requirement(tmp_path, mon
 
     calls = offline(monkeypatch, invalid)
     assert not run(cfg, no_cache=True)["complete"] and len(calls) == 4
+
+
+def test_body_omits_empty_sections_and_reads_the_former_layout():
+    from tkn_genai_chat_note.ai_memories import _lead, _section, render_body
+
+    fact = op("事実", "fact", background="", problem="", issues=[])
+    body = render_body("fact", fact, ["[[20261104 Codex]]"])
+    assert [line for line in body.splitlines() if line.startswith("## ")] == ["## 結論", "## 根拠"]
+    assert _section(body, "根拠").endswith("- [[20261104 Codex]]")
+    former = (
+        "\n## 内容\n\n未確認の推測。 古い主張\n\n## 根拠\n\n説明\n"
+        "- Memory 2026-12-01 Codex / P / n\n\n## 変える案\n\nA — B\n"
+    )
+    assert _lead(former) == "古い主張"
+    assert _section(former, "根拠").splitlines()[-1] == "- Memory 2026-12-01 Codex / P / n"
+    assert _lead(render_body("hypothesis", op("仮説", "hypothesis"), [])) == "仮説を探すと複数の同名ファイルがある。"
+
+
+def test_duplicate_body_matching_across_layouts_scenes_and_causes():
+    from tkn_genai_chat_note.ai_memories import _same_body, render_body
+
+    crlf = "\r\n## 内容\r\n\r\n古い主張\r\n\r\n## 根拠\r\n\r\n説明\r\n- Memory 2026-12-01 Codex / P / n\r\n"
+    assert _same_body(crlf, op("別", conclusion="古い主張", background=""))
+    former = "\n## 内容\n\n保存が止まる。一括変換で起きる。\n\n## 根拠\n\n説明\n"
+    assert _same_body(former, op("別", conclusion="保存が止まる。", background="一括変換で起きる。"))
+    # The same proposal can target a same-named file in another project.
+    proposal = "\n## 内容\n\n色が戻らない\n\n## 変える案\n\nAGENTS.md — 手順を足す。\n"
+    assert not _same_body(proposal, op("別", conclusion="手順を足す。", destination="AGENTS.md", change="手順を足す。"))
+    scene = dict(conclusion="保存が途中で止まる。", background="一括変換")
+    body = render_body("fact", op("止まる", "fact", problem="文字コードが合わない。", **scene), [])
+    assert _same_body(body, op("止まる", "fact", problem="文字コードが合わない。", **scene))
+    assert not _same_body(body, op("止まる", "fact", problem="出力先の容量が足りない。", **scene))
+    assert not _same_body(body, op("止まる", "fact", problem="文字コードが合わない。", conclusion=scene["conclusion"]))
+    bare = render_body("candidate", op("足す", background="", problem="", issues=[]), [])
+    assert not _same_body(bare, op("別", background="", problem=""))
+
+
+@pytest.mark.parametrize(
+    ("field", "text", "allowed"),
+    [
+        ("conclusion", "現行の上限は42件のため、3件に変更する。", False),
+        ("conclusion", "上限を3件に変更する。", True),
+        ("issues", ["再試行が3回連続で失敗した場合も続けてよいか。"], True),
+        ("issues", ["失敗が42件減ったかは未確認である。"], True),
+        ("issues", ["失敗が42件減った。"], False),
+        ("issues", ["失敗が42件減ったのかを確かめる。"], True),
+        ("issues", ["現行の上限が42件かを確かめる。"], True),
+        ("conclusion", "現行の上限を3件に変更する。", True),
+        ("conclusion", "現行のルールでは3回以内に打ち切る。", False),
+    ],
+)
+def test_current_values_and_conditions_in_conclusion_and_issues(tmp_path, field, text, allowed):
+    from test_ai_dream_grounding import plan
+
+    planner = plan(tmp_path)
+    diaries = {"D1": dict(body="試した。", link="記録", agent="Codex")}
+    outcome = planner._operation(op(**{field: text}, chatIds=[]), diaries, {}, {})
+    assert outcome == ("" if allowed else "quantity absent from cited evidence")

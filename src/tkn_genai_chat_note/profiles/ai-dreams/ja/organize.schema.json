@@ -93,17 +93,35 @@
           "description": {
             "type": "string"
           },
-          "content": {
-            "description": "1件1主題。根拠と同じ確度を保ち、未確認の実測値や件数は補わない。",
+          "conclusion": {
+            "description": "結論。candidate は何を、どの正本のどこに、どう変えるか。hypothesis は本人についての推測。tendency・fact は観察・事実。1〜2文。根拠と同じ確度を保ち、未確認の実測値や件数は補わない。",
             "type": "string"
           },
+          "background": {
+            "description": "背景と現状。どんな場面の話か、今の正本や運用に何があり何がないか。1〜3文。",
+            "type": "string"
+          },
+          "problem": {
+            "description": "課題。今のままだと何が起き、なぜ起きるか（仕組み）。candidate・tendency で書く。fact・hypothesis は空文字でよい。1〜2文。",
+            "type": "string"
+          },
+          "issues": {
+            "description": "論点。採否の前に本人が確かめること（未確認の点、根拠が支えていない所、配り先が今もあるか、例外や副作用）。1件1文で0〜3件。",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "reason": {
+            "description": "根拠の要約。どの日記・記憶のどんな出来事が支えているか。",
             "type": "string"
           },
           "change": {
+            "description": "candidate のみ。何をどこにどう変えると、何が改善するか。",
             "type": "string"
           },
           "destination": {
+            "description": "candidate は正本名と節。確かめられなかった配り先には「（未確認）」と添え、今ない節を足す案なら新しく作ると書く。",
             "type": "string"
           },
           "diaryIds": {
@@ -132,7 +150,10 @@
           "kind",
           "title",
           "description",
-          "content",
+          "conclusion",
+          "background",
+          "problem",
+          "issues",
           "reason",
           "change",
           "destination",

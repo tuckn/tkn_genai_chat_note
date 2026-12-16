@@ -105,7 +105,7 @@ def test_copied_source_body_blocks_new_wording_after_decision(tmp_path):
     n = next(iter(item.notes.values()))
     n["meta"]["memoryStatus"] = "rejected"
     copy = {**original, "path": "different.md", "name": "別の題", "project": "別の作業", "memoryNote": None}
-    other = op("筆の設定", content="次回に使う筆を整える", sourceIds=["S1"], diaryIds=[], chatIds=[])
+    other = op("筆の設定", conclusion="次回に使う筆を整える", sourceIds=["S1"], diaryIds=[], chatIds=[])
     assert item._operation(other, {}, {}, {"S1": copy}) == "closed memory"
     assert len(item.notes) == 1
 
