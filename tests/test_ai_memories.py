@@ -390,6 +390,25 @@ def test_body_omits_empty_sections_and_reads_the_former_layout():
     assert _lead(render_body("hypothesis", op("仮説", "hypothesis"), [])) == "仮説を探すと複数の同名ファイルがある。"
 
 
+def test_section_markers_are_dropped_from_memory_text(tmp_path, monkeypatch):
+    cfg, folder = project(tmp_path)
+    destination = "AGENTS.md（## 入口、### 手順 ###）とREADME.mdの## C# 版 #12"
+    change = "## 入口 を ### 入口 に変える。"
+    offline(monkeypatch, model([op(destination=destination, change=change)]))
+    run(cfg)
+    path, meta = next(iter(memories(folder).items()))
+    text = path.read_text(encoding="utf8")
+    assert meta["proposedTarget"] == "AGENTS.md（入口、手順）とREADME.mdのC# 版 #12"
+    from tkn_genai_chat_note.ai_memories import HEADING
+
+    paths = ("docs/## Setup/README.md", "docs/Release ## Draft/README.md")
+    for literal in (*paths, "README.md (Issue # 12)", "README.md (# Title)"):
+        assert HEADING.sub(r"\1", literal) == literal
+    assert HEADING.sub(r"\1", "README.md (## Setup ##, ## Issue # 12)") == "README.md (Setup, Issue # 12)"
+    # The proposed change quotes the syntax it changes, so it keeps the markers.
+    assert "AGENTS.md（入口、手順）とREADME.mdのC\\# 版 \\#12 — \\#\\# 入口 を \\#\\#\\# 入口 に変える。" in text
+
+
 def test_duplicate_body_matching_across_layouts_scenes_and_causes():
     from tkn_genai_chat_note.ai_memories import _same_body, render_body
 

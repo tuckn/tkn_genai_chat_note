@@ -29,6 +29,14 @@ THIRD_PARTY = re.compile(r"(?:第三者|同僚|上司|部下|顧客|彼女|彼|[
 LINKS = ("aiDailies", "aiDreams", "chatLogs")
 TEXTS = ("title", "description", "conclusion", "background", "problem", "reason", "change", "destination")
 UNCONFIRMED = "未確認の推測。"
+# A model may name a destination section with its Markdown marker ("AGENTS.mdの## 見出し").
+# The destination keeps the name only. Other fields can quote the syntax itself ("## を ### に").
+# Only a level-2 to level-6 marker at the start of a section name goes, with its optional closing run.
+# A path ("docs/## a/", "docs/a ## b/c.md") or a number sign ("Issue # 12") is not a heading marker.
+HEADING = re.compile(
+    r"(?<![A-Za-z0-9_#/\\])#{2,6}[ \t]+"
+    r"([^\s#（）()、,，/\\][^（）()、,，/\\]*?)(?:[ \t]+#+)?(?=[ \t]*(?:[（）()、,，]|$))"
+)
 
 
 def _section(body: str, heading: str) -> str:
@@ -412,6 +420,7 @@ class MemoryPlan:
         verb, kind, target = op["op"], op["kind"], op["target"]
         for col in TEXTS:
             op[col] = plain(op[col])
+        op["destination"] = HEADING.sub(r"\1", op["destination"])
         op["issues"] = [text for item in op["issues"] if (text := plain(item))]
         if THIRD_PARTY.search(" ".join(str(v) for v in op.values())):
             return "third-party profile"
