@@ -215,10 +215,15 @@ def cited_sessions(lines: list[str], record: re.Pattern[str], same: list[str]) -
 def load_actions(vault: VaultSettings, paths: PathText, utc_offset_minutes: int) -> tuple[list[ActionNote], list[str]]:
     if vault.root is None:
         raise PipelineError("vault.root is not configured; set the Vault folder and vault.actions.dir")
+    if not vault.root.is_dir():
+        # Without this, a mistyped root would be created when the first diary is written.
+        raise PipelineError(f"Vault folder not found: {vault.root} (vault.root)")
     actions_root = vault.actions_root
-    assert actions_root is not None
+    if actions_root is None:
+        return [], []  # vault.actions.dir: null
     if not actions_root.is_dir():
-        raise PipelineError(f"Action folder not found: {actions_root} (vault.root + vault.actions.dir)")
+        raise PipelineError(f"Action folder not found: {actions_root} (vault.root + vault.actions.dir); "
+                            "correct the setting, or set vault.actions.dir: null when the Vault has no Action notes")
     settings = vault.actions
     keys = settings.frontmatter
     heading = re.compile(settings.sections.notes)

@@ -29,7 +29,8 @@
 
 設定でほかの利用者・環境でも使えるようにしていますが、次を前提にします。
 
-- 作業ノートの `Log`（2026-11-13より前のActionでは `Notes`）に、日付（日付の見出しか行の先頭）・種類・主体・根拠付きの記録の行を残す運用。この運用をしない場合、Actionの照合の価値は小さくなります。
+- 作業ノートの `Log`（2026-11-13より前のActionでは `Notes`）に、日付（日付の見出しか行の先頭）・種類・主体・根拠付きの記録の行を残す運用。この運用をしない場合、Actionの照合の価値は小さくなります。作業ノートそのものがなければ、`vault.actions.dir: null` と書きます。日記・週報・記憶は、Actionとの対応づけなしで作れます（[2.1節](#21-設定)）。
+- 「Vault」は、Markdownのノートを置くフォルダのことです。Obsidianのアプリは要りません。場所は設定の `vault.root` だけで決まり、自動では探しません。
 - ノート間のリンクはObsidianのWikiLink形式です。
 - 既定ではアプリの保存場所（`~/.codex`・`~/.claude`）を読むので、`tkn-genai-chat-archiver` は要りません。アプリが消した古い会話まで読むには、archiverを使い、読む場所を `auto` にします（[3.1節](#31-会話とactionを対応づける試行)）。
 - CodexとClaude Codeのログの内部形式に依存します。形式はアプリの版によって変わることがあります。
@@ -82,7 +83,9 @@ sequenceDiagram
     opt memory_sources を設定したとき
         CLI->>Mem: ファイルの今の状態を読む
     end
-    CLI->>Vault: Actionを読む
+    opt vault.actions.dir が null でないとき
+        CLI->>Vault: Actionを読む
+    end
     CLI->>Log: 対象日の会話を読む
     Note over CLI: 会話の要点を作り、Actionと対応づける
     opt memory_sources を設定したとき
@@ -259,6 +262,10 @@ source IDと、使っているRaw・data・stateの保存先は変えないで�
 
 `actions link` と `ai-dailies build` には、会話を読む場所（`chat_sources`）とVaultの約束を設定します。Vaultのフォルダ名・ファイル名・Frontmatterの項目名・status・見出し・記録の行の形は、すべて設定で変えられます。
 
+- Vaultの場所は `vault.root` に書いたフォルダです。既定値はなく、書かなければ `ai-dailies build` と `ai-dreams build` は止まります。
+- Action（作業ノート）は、`vault.root` からの相対フォルダ `vault.actions.dir`（既定 `actions`）の下にあり、Frontmatterに `status` のあるMarkdownです。下のフォルダも読みます。書き込みません。
+- Actionを使わないVaultでは、`vault.actions.dir: null` と書きます。日記・週のノートには、Actionへのリンクと、Actionの事前読込・記録の数え上げが載りません。`actions link` は使えません。`null` でないのにフォルダがないときは、書き間違いでリンクが黙って消えないように、`ai-dailies build` と `actions link` が止まります。
+
 ```yaml
 chat_sources:
   codex-my-pc:
@@ -279,7 +286,7 @@ path_aliases:
 vault:
   root: C:/path/to/vault
   actions:
-    dir: actions
+    dir: actions                # Actionを使わないなら null
     frontmatter:
       id: noteId
       repositories: repositories
@@ -499,9 +506,10 @@ tkn-genai-chat-note ai-dreams build
 ```yaml
 schema_version: "12.5.0"
 vault:
-  ai_memories: {dir: fleeting/aiMemories}
+  ai_memories: {dir: ai-memories}
   dreams:
-    self_notes: ["reference/selfModel/profiles/*.md"]
+    self_notes: ["profile/**/*.md"]
+    hypothesis_target: profile/me.md
     project_files: []
     reference_files: ["~/.codex/AGENTS.md", "~/.claude/CLAUDE.md", "~/.claude/skills/*/SKILL.md", "C:/path/to/docs/*.md"]
 memory_sources:
@@ -516,6 +524,7 @@ processes:
 ```
 
 - 毎日の `ai-dailies build` が残した変更記録を全件読み、変更されたMemoryの現本文、正本の目次・抜粋、既存の記憶を生成AIに渡します。送信してよいファイルだけを指定してください。`reference_files` は絶対パス、ホームからのパス、Vault相対のMarkdownのglobです。`memory_sources` を省くと棚卸しはありません。
+- `vault.dreams.hypothesis_target` は、本人についての仮説を認めたときの置き場所です。仮説の記憶の `proposedTarget` にそのまま書きます。Vaultからの相対パスか、置き場所の呼び名を1行で書きます。既定は「本人についてのノート」です。
 - `vault.dreams.project_files` の既定は空です。送信してよい場合だけ、例えば `["AGENTS.md", "CLAUDE.md", "README.md", "docs/**/*.md"]` を指定します。Claude Codeの会話記録から元の作業フォルダを一意に確認でき、今も存在するときだけ、その直下を起点に相対globで該当プロジェクトのMarkdownを探します。
 - `AI Memory Index.md` に、採否待ちの候補・仮説、観察中の傾向、事実が並びます。1件1ファイルで、配り先と採否を[Frontmatterに記録](docs/reference/data-contract.md#weekly-reflections-and-memory-notes)します。週のノートには変更へのリンク、短い説明、候補の配り先、区分別の件数を載せます。索引が100行を超えたら全件を残して警告します。棚卸しから作った記憶の「根拠」には元のMemoryのエージェント・プロジェクト（不明なら取得元）・名前と、変更記録にある会話IDを載せます。採否を付けても以前の週の記録は変わりません。
 - 新規候補は週5件、未決10件までです。未決候補があり、記憶を出力した直近4週に採用も却下もないときだけ警告します。8週根拠が増えなかった事実・傾向は索引から外し、ファイルを残します。本人が本文を直した記憶には根拠リンクと更新日時だけを反映します。

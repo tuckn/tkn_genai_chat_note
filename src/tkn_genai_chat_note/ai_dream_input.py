@@ -283,6 +283,14 @@ class WeekMetrics:
         return {"totals": self.overall, "agents": self.agents}
 
 
+def _without_actions(doc: Row) -> None:
+    """Drop what an earlier setting counted about Actions, so that both compared weeks leave it out."""
+    doc["totals"].pop("actionRules", None)
+    for row in doc.get("conversations", []):
+        row.pop("actions", None)
+        (row.get("start") or {}).pop("actionRules", None)
+
+
 def metrics(config: AppConfig, monday: date, diaries: list[Row]) -> WeekMetrics:
     result = WeekMetrics()
     names = {v: k for k, v in AGENT_DISPLAY_NAMES.items()}
@@ -302,6 +310,8 @@ def metrics(config: AppConfig, monday: date, diaries: list[Row]) -> WeekMetrics:
                     raise ValueError("expected a totals mapping and a conversation list")
                 if doc.get("date", str(day)) != str(day):
                     raise ValueError("metric date differs from file name")
+                if config.vault.actions.dir is None:
+                    _without_actions(doc)
                 docs.append((doc.get("app") or path.stem[11:], doc))
             except (OSError, ValueError, AttributeError) as exc:
                 raise ValueError(f"{path.name}: {exc}") from exc
@@ -355,7 +365,7 @@ def metrics(config: AppConfig, monday: date, diaries: list[Row]) -> WeekMetrics:
     return result
 
 
-def signals(diaries: list[Row], stats: WeekMetrics, actions: list[ActionNote]) -> Row:
+def signals(diaries: list[Row], stats: WeekMetrics, actions: list[ActionNote], *, use_actions: bool = True) -> Row:
     # One observation per day and agent. Multiple reads or citations of the same
     # target on that day cannot turn a one-off incident into a weekly pattern.
     notes: dict[tuple[str, str], list[str]] = defaultdict(list)
@@ -398,7 +408,7 @@ def signals(diaries: list[Row], stats: WeekMetrics, actions: list[ActionNote]) -
             metric_observation("action", name.replace("\\", "/"), day, app)
         metric_observation("repo", row.get("repo", ""), day, app)
 
-    for d in sorted(diaries, key=lambda d: d["agent"] == "統合"):
+    for d in sorted(diaries, key=lambda d: d["agent"] == "統合") if use_actions else ():
         links = d["actions"] if isinstance(d["actions"], list) else [d["actions"]]
         names = {n for link in links for n in (LINK.findall(str(link)) or [str(link)])}
         for name in names | set(LINK.findall(d["body"])):

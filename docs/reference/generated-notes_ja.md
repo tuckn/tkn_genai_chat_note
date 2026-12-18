@@ -122,7 +122,7 @@ noteId: "<UUID>"
 | `memoryKind` | 置くもの |
 | --- | --- |
 | `fact` | プロジェクトをまたいで使う事実 |
-| `hypothesis` | 本人についてのAIの未確認の推測。`proposedTarget` に、認められたときの置き場所を書く |
+| `hypothesis` | 本人についてのAIの未確認の推測。`proposedTarget` に、認められたときの置き場所（設定 `vault.dreams.hypothesis_target`）を書く |
 | `tendency` | 繰り返し見える傾向（観察中）。同じファイルのまま候補に変わることがある |
 | `candidate` | 正本（指示書・Skill・本人についてのノート・Action）を変える案。`proposedTarget` に配り先の案を書く |
 

@@ -465,11 +465,11 @@ CLIは異内容の旧版を `conflict` に確定し、同内容の写しには�
 
 ### 6.4. 記憶と索引
 
-記憶は `fleeting/aiMemories/` 直下に1件1ファイルで置く。事実、未確認の本人仮説、傾向、配布候補を区別する。根拠のある作成・更新・統合・傾向から候補への昇格・索引からの除外をCLIが検証する。操作で明示する対象と統合元は、今回モデルに提示した記憶のIDに限る。重複の検出は全件を対象に、元のMemoryの本文ハッシュ、題や説明の類似、内容の一致で行う。話題は1件に1つとし、推測・未確認の結果を断定しない。根拠にない数値を補わない。棚卸し由来の根拠には日付・エージェント・プロジェクト（不明なら取得元）・名前を記し、変更記録の会話IDを加える。変更日の日記が引用する変更元の会話を明示した場合だけ日記も紐付ける。同じアプリ・会話IDに取得元の明記があれば、変更記録の取得元との一致を必須とする。操作を見送った理由は週の記録に残す。ファイル名は固定し、削除しない。
+記憶は `ai-memories/` 直下に1件1ファイルで置く。事実、未確認の本人仮説、傾向、配布候補を区別する。根拠のある作成・更新・統合・傾向から候補への昇格・索引からの除外をCLIが検証する。操作で明示する対象と統合元は、今回モデルに提示した記憶のIDに限る。重複の検出は全件を対象に、元のMemoryの本文ハッシュ、題や説明の類似、内容の一致で行う。話題は1件に1つとし、推測・未確認の結果を断定しない。根拠にない数値を補わない。棚卸し由来の根拠には日付・エージェント・プロジェクト（不明なら取得元）・名前を記し、変更記録の会話IDを加える。変更日の日記が引用する変更元の会話を明示した場合だけ日記も紐付ける。同じアプリ・会話IDに取得元の明記があれば、変更記録の取得元との一致を必須とする。操作を見送った理由は週の記録に残す。ファイル名は固定し、削除しない。
 
 `open` だけが更新対象。本文の編集を検出した場合や、作り直す週より新しい根拠がある場合は、根拠リンクと更新日時だけを変える。新しい根拠がある記憶の統合・昇格・除外は行わない。本人の採用・却下は `adopted`・`rejected` として記憶に残す。同じ内容を再発行しない。事実と傾向は解消・反証または8週根拠の追加がなければ理由付きで `retired` にする。採否待ちの候補・仮説は自動で外さない。
 
-`AI Memory Index.md` は有効なものだけを候補、仮説、傾向、事実の順に載せる。83件を超えたら説明を32字に短縮し、100行を超えても有効な記憶を漏らさず警告する。本人確認後の仮説の配り先は `reference/selfModel`。
+`AI Memory Index.md` は有効なものだけを候補、仮説、傾向、事実の順に載せる。83件を超えたら説明を32字に短縮し、100行を超えても有効な記憶を漏らさず警告する。本人確認後の仮説の配り先は設定 `vault.dreams.hypothesis_target` で決める。
 
 ### 6.5. 週の記録と評価
 
@@ -568,12 +568,12 @@ Aでの分担：
 | 設定 | 内容 | 例 |
 |---|---|---|
 | `root` | Vaultの場所 | `C:/path/to/vault` |
-| `actions.dir`・`actions.filename` | Actionの置き場所と、新しく作るときのファイル名の形 | `actions`、`"{created:%Y%m%d} {title}.md"` |
+| `actions.dir`・`actions.filename` | Actionの置き場所（`null` ならActionを使わない）と、新しく作るときのファイル名の形 | `actions`、`"{created:%Y%m%d} {title}.md"` |
 | `actions.frontmatter` | 項目名の読み替え（ID・title・status・着手日・作成日時・完了日時・更新日時・確認の状態・生成者・関係・`aliases`・`repositories`・未判定の件数） | `id: noteId` |
 | `actions.statuses` | 「作業中」「未着手」「終了」などに当たる値 | `in_progress: [InProgress]`、`closed: [Completed, Done, Closed]` |
 | `actions.sections` | Notes・作業の項目・成果物の節を見つける見出しの正規表現 | `notes: "^##\\s+(\\d+\\.\\s*)?Notes"` |
 | `actions.record_line` | 記録の行のテンプレートと、読み取りの正規表現。種類・主体の呼び名 | 4.3節の既定 |
-| `ai_memories.dir` | 記憶と索引の置き場所。未設定なら週の記録だけ | `fleeting/aiMemories` |
+| `ai_memories.dir` | 記憶と索引の置き場所。未設定なら週の記録だけ | `ai-memories` |
 | `actions.candidates` | 下書きにする条件（日数・作業の実体・本人の明言） | `min_days: 2` |
 | `actions.draft` | 下書きの確認の状態の値と、生成者の書き方 | `review_status: draft`、`generator: "{processor} ({model})"` |
 | `dailies.dir`・`dailies.filename` | 本人のDailyの置き場所と名前の形。AIの日記からリンクするためだけに使い、書き込まない | `dailies/{date:%Y}`、`"{date:%Y%m%d}.md"` |
@@ -582,6 +582,7 @@ Aでの分担：
 | `dreams.project_files` | 確認した元の作業フォルダからの相対glob。既定は空 | `["AGENTS.md", "README.md", "docs/**/*.md"]` |
 | `dreams.reference_files` | 正本として読むMarkdownのglob | `["~/.codex/AGENTS.md", "C:/path/to/docs/*.md"]` |
 | `dreams.self_notes` | 「本人についてのノート」として候補の変える先に使ってよいノートのglob | `["profile/**/*.md"]` |
+| `dreams.hypothesis_target` | 本人が認めた仮説の置き場所。仮説の `proposedTarget` に書く | `profile/me.md` |
 | `new_note` | 新しいノートの作り方：同梱のテンプレート、または利用者が指定するコマンド | `command: ["node", "<vault>/path/to/frontmatter-cli", "create", ...]` |
 | `review_status` | 確認の状態の項目名と値 | `key: reviewStatus`、`unreviewed: unreviewed`、`accepted: accepted` |
 | `instruction_files` | 改善先にする指示ファイルのglob | `["**/AGENTS.md", "**/CLAUDE.md", "**/SKILL.md", "specs/**/*.md"]` |

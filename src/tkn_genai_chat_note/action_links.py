@@ -226,7 +226,7 @@ class ConversationLoad:
 
 def digest_context(config: AppConfig, paths: PathText) -> DigestContext:
     vault_root = paths.folder(str(config.vault.root)) if config.vault.root else ""
-    return DigestContext(config.utc_offset_minutes, paths, vault_root, _nfc(config.vault.actions.dir),
+    return DigestContext(config.utc_offset_minutes, paths, vault_root, _nfc(config.vault.actions.dir or ""),
                          tuple(tuple(group) for group in config.path_aliases))
 
 
@@ -455,7 +455,7 @@ def load_link_actions(config: AppConfig, paths: PathText) -> tuple[list[ActionNo
     without_status = sum(1 for a in actions if not a.status)
     if vault.actions.require_status:
         actions = [a for a in actions if a.status]
-    index = ActionIndex(actions, _nfc(vault.actions.dir), vault.actions.min_name_chars)
+    index = ActionIndex(actions, _nfc(vault.actions.dir or ""), vault.actions.min_name_chars)
     return actions, action_issues, without_status, index
 
 
@@ -463,6 +463,8 @@ def link_actions(config: AppConfig, *, dry_run: bool, as_of: date | None = None,
                  progress: Any = None) -> dict[str, Any]:
     if not dry_run:
         raise PipelineError("actions link writes nothing yet; run it with --dry-run (stage 0)")
+    if config.vault.actions.dir is None:
+        raise PipelineError("actions link needs Action notes, and vault.actions.dir is null")
     paths = PathText(config.path_aliases)
     check_work_roots(config, paths)
     window_days = days or config.processes.actions.lookback_days

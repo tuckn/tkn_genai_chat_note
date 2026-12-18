@@ -13,6 +13,7 @@ import yaml
 from archive_fixtures import tree
 from pydantic import ValidationError
 
+from tkn_genai_chat_note.action_links import link_actions
 from tkn_genai_chat_note.ai_dailies import build_ai_dailies
 from tkn_genai_chat_note.cli import main
 from tkn_genai_chat_note.config import load_app_config
@@ -521,3 +522,30 @@ def test_an_action_written_down_after_its_work_began_counts_from_its_start(tmp_p
 
     line = next(line for line in read_note(vault_root).splitlines() if S2 in line)
     assert f"[[{name}]]" in line
+
+
+def test_a_vault_without_action_notes_needs_null_and_gets_no_action_counts(tmp_path: Path) -> None:
+    path, vault_root = configure(tmp_path)
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    document["vault"]["actions"]["dir"] = "no-such-folder"
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    with pytest.raises(PipelineError, match="vault.actions.dir: null"):  # A typo must not drop the links silently.
+        build_ai_dailies(load_app_config(explicit_path=path, cwd=tmp_path), dry_run=False, end=DAY, now=NOW)
+
+    document["vault"]["actions"]["dir"] = None
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    config = load_app_config(explicit_path=path, cwd=tmp_path)
+    built = build_ai_dailies(config, dry_run=False, end=DAY, now=NOW)
+
+    assert built["complete"] is True and built["actionCount"] == 0 and built["days"][0]["note"] == "created"
+    text = read_note(vault_root)
+    assert "actions: []" in text and "Action" not in text.split("\n---\n", 1)[1]
+    metrics = json.loads(Path(built["days"][0]["metricsPath"]).read_text(encoding="utf-8"))
+    assert metrics["totals"]["actionRules"]["startedWithWork"] == 0
+    with pytest.raises(PipelineError, match="vault.actions.dir is null"):
+        link_actions(config, dry_run=True)
+
+    config.vault.root = tmp_path / "mistyped"
+    with pytest.raises(PipelineError, match="Vault folder not found"):
+        build_ai_dailies(config, dry_run=False, end=DAY, now=NOW)
+    assert not (tmp_path / "mistyped").exists()

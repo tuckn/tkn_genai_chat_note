@@ -14,6 +14,7 @@ from tkn_genai_chat_note.config import (
     load_app_config,
     resolve_app_config,
 )
+from tkn_genai_chat_note.process_settings import DreamsSettings
 from tkn_genai_chat_note.runtime import PipelineError
 
 
@@ -477,14 +478,14 @@ def test_per_agent_ai_dailies_template_and_agent_profiles_validation(tmp_path: P
             }
         },
         "vault": {
-            "ai_dailies": {"dir": "fleeting/aiDailies/{date:%Y}", "filename": "{date:%Y%m%d} {agent}.md"},
+            "ai_dailies": {"dir": "journals/ai/{date:%Y}", "filename": "{date:%Y%m%d} {agent}.md"},
         },
     })
     config = load_app_config(explicit_path=path, cwd=tmp_path)
     assert config.vault.ai_dailies.per_agent is True
     assert config.vault.ai_dailies.relative_path(
         __import__("datetime").date(2026, 12, 1), agent="Claude Code"
-    ) == "fleeting/aiDailies/2026/20261201 Claude Code.md"
+    ) == "journals/ai/2026/20261201 Claude Code.md"
     assert config.processes.ai_dailies.agent_profiles == {
         "claude-code": "claude-default",
         "codex": "codex-default",
@@ -558,3 +559,9 @@ def test_home_folder_reads_the_user_config_once() -> None:
     layers = [(layer["kind"], layer["path"]) for layer in resolution.layers]
     assert layers == [("built-in", None), ("global", str(user))]
     assert resolution.sources["runtime_minutes"].startswith("global:")
+
+
+@pytest.mark.parametrize("value", ["", "  ", "two\nlines", "/abs/me.md", "C:/me.md", "~/me.md", "../me.md"])
+def test_the_hypothesis_target_is_one_portable_line(value: str) -> None:
+    with pytest.raises(ValueError, match="hypothesis_target"):
+        DreamsSettings(hypothesis_target=value)

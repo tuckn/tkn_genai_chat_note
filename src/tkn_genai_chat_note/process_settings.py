@@ -232,7 +232,7 @@ class ActionSections(BaseModel):
 class ActionSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    dir: str = "actions"
+    dir: str | None = "actions"  # null: this Vault has no Action notes; nothing is read or linked.
     frontmatter: ActionFrontmatter = Field(default_factory=ActionFrontmatter)
     statuses: ActionStatuses = Field(default_factory=ActionStatuses)
     sections: ActionSections = Field(default_factory=ActionSections)
@@ -247,10 +247,12 @@ class ActionSettings(BaseModel):
 
     @field_validator("dir")
     @classmethod
-    def relative_folder(cls, value: str) -> str:
+    def relative_folder(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         text = value.replace("\\", "/").strip("/")
         if not text or ".." in text.split("/") or re.match(r"^[A-Za-z]:", text):
-            raise ValueError("vault.actions.dir must be a folder relative to vault.root")
+            raise ValueError("vault.actions.dir must be a folder relative to vault.root, or null without Actions")
         return text
 
     @field_validator("record_line")
@@ -438,6 +440,8 @@ class DreamsSettings(BaseModel):
     reference_files: list[str] = Field(default_factory=list)
     project_files: list[str] = Field(default_factory=list)
     self_notes: list[str] = Field(default_factory=list)
+    # Written as the `proposedTarget` of a hypothesis: where the person keeps what they confirm about themselves.
+    hypothesis_target: str = "本人についてのノート"
 
     @field_validator("project_files")
     @classmethod
@@ -452,6 +456,15 @@ class DreamsSettings(BaseModel):
             ):
                 raise ValueError("project_files must be forward-slash globs relative to a project")
         return patterns
+
+    @field_validator("hypothesis_target")
+    @classmethod
+    def portable_label(cls, value: str) -> str:
+        text = value.strip()
+        parts = text.replace("\\", "/").split("/")
+        if not text.isprintable() or not text or re.match(r"[A-Za-z]:|[/\\~]", text) or ".." in parts:
+            raise ValueError("hypothesis_target must be one line: a name or a path relative to the Vault")
+        return text
 
     @field_validator("self_notes")
     @classmethod
@@ -499,4 +512,6 @@ class VaultSettings(BaseModel):
 
     @property
     def actions_root(self) -> Path | None:
-        return self.root.joinpath(*self.actions.dir.split("/")) if self.root is not None else None
+        if self.root is None or self.actions.dir is None:
+            return None
+        return self.root.joinpath(*self.actions.dir.split("/"))

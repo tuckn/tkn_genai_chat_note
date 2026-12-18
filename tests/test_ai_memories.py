@@ -25,8 +25,8 @@ from tkn_genai_chat_note.vault_actions import _frontmatter
 def project(tmp_path, **settings):
     cfg, vault = setup(tmp_path, **settings)
     diary(vault, DAY, body=f"作業の場所を記録した（Codex {S1}）")
-    cfg.vault.ai_memories = AiMemoriesLocation(dir="fleeting/aiMemories")
-    return cfg, vault / "fleeting/aiMemories"
+    cfg.vault.ai_memories = AiMemoriesLocation(dir="ai-memories")
+    return cfg, vault / "ai-memories"
 
 
 def op(title="場所", kind="candidate", **kw):
@@ -102,7 +102,7 @@ def test_preview_and_natural_keys(tmp_path, monkeypatch):
     preview = run(cfg, dry_run=True)
     assert preview["complete"] and not folder.exists()
     assert all("changes" not in payload for _, _, payload in calls)
-    assert (Path(preview["reportPath"]).parent / "notes/fleeting/aiMemories" / INDEX).exists()
+    assert (Path(preview["reportPath"]).parent / "notes/ai-memories" / INDEX).exists()
     report = run(cfg)
     assert report["cacheHits"] == len(calls) == 3 and report["modelCalls"] == 0
     notes = memories(folder)
@@ -122,6 +122,8 @@ def test_preview_and_natural_keys(tmp_path, monkeypatch):
         assert headings == expected
         assert "- 入口の一覧が今もあるか。" in text
         assert ("未確認の推測。" in text) == (m["memoryKind"] == "hypothesis")
+        targets = {"candidate": "AGENTS.md", "hypothesis": "本人についてのノート"}
+        assert m["proposedTarget"] == targets.get(m["memoryKind"], "")
         assert f"[[{p.stem}|" in index
     refresh(cfg)
     assert run(cfg)["complete"] and memories(folder) == notes
@@ -135,7 +137,7 @@ def test_disabled_and_deprecated(tmp_path, monkeypatch, flag, caplog):
     path = tmp_path / "config.yaml"
     doc = yaml.safe_load(path.read_bytes())
     doc["vault"]["actions"]["proposal_block"] = {"callout": "old"}
-    doc["vault"]["ai_memories"] = {"dir": "fleeting/aiMemories"}
+    doc["vault"]["ai_memories"] = {"dir": "ai-memories"}
     doc["processes"]["ai_dreams"] = {"write_proposals": True, "stale_proposal_days": 3}
     path.write_text(yaml.safe_dump(doc), encoding="utf8")
     caplog.set_level(logging.WARNING, logger="tkn_genai_chat_note.config")
@@ -284,7 +286,7 @@ def test_four_memory_weeks_include_dry_overlay_and_exclude_legacy(tmp_path, monk
     offline(monkeypatch, model([op()]))
     report = run(cfg, dry_run=True, weeks=4)
     assert [r["zeroAdoptionAlert"] for r in report["weeks"]] == [False, False, False, True]
-    preview = Path(report["reportPath"]).parent / "notes/fleeting/aiMemories"
+    preview = Path(report["reportPath"]).parent / "notes/ai-memories"
     assert len(memories(preview)) == 1 and not folder.exists()
     assert len(next(iter(memories(preview).values()))["aiDailies"]) == 4
 
@@ -449,3 +451,24 @@ def test_current_values_and_conditions_in_conclusion_and_issues(tmp_path, field,
     diaries = {"D1": dict(body="試した。", link="記録", agent="Codex")}
     outcome = planner._operation(op(**{field: text}, chatIds=[]), diaries, {}, {})
     assert outcome == ("" if allowed else "quantity absent from cited evidence")
+
+
+def test_the_hypothesis_target_comes_from_the_settings(tmp_path, monkeypatch):
+    cfg, folder = project(tmp_path)
+    cfg.vault.dreams.hypothesis_target = "profile/me.md"
+    # Whatever the model answers, an empty destination included, the setting decides.
+    ops = [op("選択", "hypothesis", destination=""), op("順序", "hypothesis", destination="elsewhere.md")]
+    offline(monkeypatch, model(ops))
+    assert run(cfg)["complete"]
+    assert [m["proposedTarget"] for m in memories(folder).values()] == ["profile/me.md"] * 2
+
+
+def test_a_week_without_action_notes(tmp_path, monkeypatch):
+    cfg, folder = project(tmp_path)
+    cfg.vault.actions.dir = None
+    calls = offline(monkeypatch, model([op()]))
+    report = run(cfg)
+    assert report["complete"] and len(memories(folder)) == 1
+    assert calls[0][2]["catalog"]["actions"] == []
+    note = Path(report["weeks"][0]["notePath"]).read_text(encoding="utf-8")
+    assert "- 統計：" in note and "Action事前読込" not in note

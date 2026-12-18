@@ -362,7 +362,7 @@ def test_fresh_rebuild_replaces_only_the_open_unedited_memories_the_week_added(t
     # The model is not shown the note it would otherwise see and match.
     shown = [p["memories"] for _, _, p in calls if "memories" in p]
     assert shown and all("入口" not in json.dumps(m, ensure_ascii=False) for m in shown)
-    preview_index = Path(preview["reportPath"]).parent / "notes/fleeting/aiMemories" / INDEX
+    preview_index = Path(preview["reportPath"]).parent / "notes/ai-memories" / INDEX
     assert gone.stem not in preview_index.read_text(encoding="utf8")
 
     refresh(cfg)

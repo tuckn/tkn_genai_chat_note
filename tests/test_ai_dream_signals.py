@@ -230,7 +230,7 @@ def test_both_passes_see_signals_and_one_operation_binds_all_copies(tmp_path, mo
 
     calls = offline(monkeypatch, respond)
     assert run(cfg)["complete"] and len(calls) == 3
-    assert len(memories(cfg.vault.root / "fleeting/aiMemories")) == 1
+    assert len(memories(cfg.vault.root / "ai-memories")) == 1
     record = read(cfg.processes.data_root / f"ai-dreams/records/2026/{WEEK}.json")
     a, b = record["memoryInventory"]
     assert a["category"] == b["category"] == "share"

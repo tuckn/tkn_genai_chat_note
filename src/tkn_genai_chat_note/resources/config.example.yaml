@@ -157,7 +157,7 @@ processes:
 vault:
   root: null  # C:/path/to/vault
   actions:
-    dir: actions  # Action notes, relative to root (subfolders are read too).
+    dir: actions  # Action notes, relative to root (subfolders are read too). null: no Action notes.
     frontmatter:  # Frontmatter keys; null when the Vault does not use one.
       id: null
       title: title
@@ -185,12 +185,14 @@ vault:
   dailies:  # The person's Daily (one note per date): only linked from the AI's diary, never written.
     dir: dailies/{date:%Y}
     filename: "{date:%Y%m%d}.md"
-  # ai_memories: {dir: fleeting/aiMemories}  # Omit for weekly notes only.
+  # ai_memories: {dir: ai-memories}  # Omit for weekly notes only.
   dreams:
     # Only enable if the model may receive Markdown from verified project folders.
     project_files: []  # e.g. ["AGENTS.md", "CLAUDE.md", "README.md", "docs/**/*.md"]
     reference_files: []  # e.g. ["~/.codex/AGENTS.md", "~/.claude/skills/*/SKILL.md", "C:/path/to/docs/*.md"]
     self_notes: []       # For example ["profile/**/*.md"].
+    # proposedTarget of a hypothesis: where confirmed facts about you belong, e.g. profile/me.md.
+    hypothesis_target: 本人についてのノート
   review_status: {key: reviewStatus, unreviewed: unreviewed, accepted: accepted}
   instruction_files: ["**/AGENTS.md", "**/CLAUDE.md", "**/SKILL.md", "**/*Spec*.md", "specs/**/*.md"]
   # ai_dreams:  # Optional override of the weekly build destination.

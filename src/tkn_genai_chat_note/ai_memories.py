@@ -584,7 +584,7 @@ class MemoryPlan:
                 ]
             )
             if kind == "hypothesis":
-                m["proposedTarget"] = "reference/selfModel"
+                m["proposedTarget"] = self.config.vault.dreams.hypothesis_target
             refs = [
                 *m["aiDailies"],
                 *m["chatLogs"],

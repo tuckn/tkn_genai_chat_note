@@ -197,7 +197,9 @@ when it is disabled). It calls no generative AI.
   rejections, `correctionCandidates` evidence IDs, repeated searches, files read three times or more,
   broad scans) and `start` counts on the date the conversation started (the first five lookups and
   their kind, lookups before the first edit or linked Action, and `actionRules`: whether a conversation
-  that did work read an Action first, edited one, and is cited by a linked Action's Log or Notes). A run
+  that did work read an Action first, edited one, and is cited by a linked Action's Log or Notes; with
+  `vault.actions.dir: null` these are not evaluated, `work` is false and the totals are 0, and the weekly metrics and signals leave
+  out the Action counts and links that earlier diaries recorded; the diary text itself is read as written). A run
   report goes to `<state_root>/ai-dailies/<runId>/report.json`; `--dry-run` writes the planned notes
   (below `notes/` at their Vault-relative paths) and counts there only. Model requests, responses
   and validation results are stored by date in the run folder. Counts include confirmed corrections
@@ -228,7 +230,7 @@ Old weekly records with `text`, `candidates` and `proposalId` can still seed the
 
 ### Memory note and decision contract
 
-`vault.ai_memories.dir` is a fixed Vault-relative folder, for example `fleeting/aiMemories`.
+`vault.ai_memories.dir` is a fixed Vault-relative folder, for example `ai-memories`.
 Each file is named once, using local creation time with the configured offset and a sanitized title,
 for example `20261207T060000+0900_Lookup order.md`. The name is under 200 UTF-8 bytes including
 the extension. The writer replaces Windows-reserved characters, controls and WikiLink delimiters
@@ -284,7 +286,9 @@ noteId: "c8225a62-e2e3-4a30-943d-c14dd3e79327"
   preserve uncertainty. The planner rejects unsupported counts and durations for common units.
 - The person or decision Skill reads the note and checks the sources. Only after confirmation and
   distribution, set `memoryStatus: adopted`, record actual destinations in `appliedTo` (a string
-  list) and a quoted ISO 8601 `decidedAt` with offset. Confirmed hypotheses go to `reference/selfModel`.
+  list) and a quoted ISO 8601 `decidedAt` with offset. Confirmed hypotheses go to
+  the place named by `vault.dreams.hypothesis_target` (default `本人についてのノート`). The CLI writes that
+  setting as `proposedTarget`, whatever the model answers.
   For rejection set `memoryStatus: rejected`, `decidedAt` and a short `decisionReason`. Update
   `updated`. Preserve `noteId`, creation time, filename and evidence. `reviewStatus` is independent.
   No separate judgment ledger exists. The CLI reads current decisions from this folder on each build.

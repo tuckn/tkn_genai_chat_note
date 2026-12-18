@@ -32,13 +32,15 @@ def item_line(entry: dict[str, Any]) -> str:
     return f"- {text}（{'、'.join(refs)}）"
 
 
-def diary_page(extraction: Extraction, summary: dict[str, Any], daily_stem: str | None, limit: int) -> tuple[str, str]:
+def diary_page(extraction: Extraction, summary: dict[str, Any], daily_stem: str | None, limit: int, *,
+               actions: bool = True) -> tuple[str, str]:
     rules = summary["actionRules"]
     work = rules["startedWithWork"]
     stats = (f"- 統計：資料探し {summary['lookups']}回（読込失敗 {sum(summary['readFailures'].values())}"
              f"・再検索 {summary['repeatedSearches']}・再読 {summary['rereadFiles']}・広走査 {summary['broadScans']}）"
-             f"／拒否 {summary['rejections']}・確定訂正 {sum(extraction.checks.values())}件"
-             f"／Action事前読込 {rules['readActionBeforeWork']}/{work}・記録 {rules['recordedInNotes']}/{work}")
+             f"／拒否 {summary['rejections']}・確定訂正 {sum(extraction.checks.values())}件")
+    if actions:
+        stats += f"／Action事前読込 {rules['readActionBeforeWork']}/{work}・記録 {rules['recordedInNotes']}/{work}"
     chosen: dict[str, list[str]] = {s: [] for s in SECTIONS}
     published: set[tuple[str, int]] = set()
 

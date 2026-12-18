@@ -115,7 +115,7 @@ def test_mixed_diaries_two_pass_redaction_and_dry_run_response_cache(tmp_path, m
     assert report["discardedEvidenceIds"] == 2
     run = Path(report["reportPath"]).parent
     assert not (run / "proposals-preview").exists()
-    assert not (run / "notes/fleeting/aiMemories").exists()
+    assert not (run / "notes/ai-memories").exists()
     note = Path(week["previewPath"]).read_text(encoding="utf-8")
     meta = yaml.safe_load(note.split("---")[1])
     assert meta["generator"] == "tkn-genai-chat-note (actual-model)" and len(meta["aiDailies"]) == 2
@@ -850,5 +850,22 @@ def test_raw_drilldown_matches_archived_sha_after_live_file_moves_and_changes(tm
     assert "MUTATED_MOVED_COPY" not in excerpts_dump
 
 
+def test_action_counts_of_earlier_diaries_stay_out_once_actions_are_turned_off(tmp_path, monkeypatch):
+    cfg, vault = setup(tmp_path)
+    build_ai_dailies(cfg, end=DAY, now=NOW, dry_run=False)
+    diary(vault, DAY + timedelta(days=1), body=f"続けた [[{ACTION}]]")
+    age(next((vault / "ai-dailies").rglob("*Codex.md")))
+    calls = offline(monkeypatch, answer)
 
+    def payload():
+        assert build_ai_dreams(cfg, dry_run=True, week=WEEK, now=NEXT, no_cache=True)["complete"]
+        data = calls[-1][2]
+        kinds = {row["kind"] for row in data["signals"]["repeated"]}
+        return data["metrics"]["totals"], "action" in kinds
 
+    totals, repeated = payload()
+    assert totals["startedWithWork"] == totals["readActionBeforeWork"] == 1 and repeated
+    cfg.vault.actions.dir = None
+    totals, repeated = payload()
+    assert totals["startedWithWork"] == totals["readActionBeforeWork"] == 0 and not repeated
+    assert totals["actionPrereadRate"] is None and totals["lookups"] == 4

@@ -59,16 +59,18 @@ def _weeks(week: str | None, weeks: int, today: date, dry: bool) -> list[date]:
     return [last - timedelta(weeks=i) for i in reversed(range(weeks))]
 
 
-def statistic(notes: list[Row], t: Row, delta: Row) -> str:
+def statistic(notes: list[Row], t: Row, delta: Row, *, actions: bool = True) -> str:
     counts = Counter(n["agent"] for n in notes)
     agents = "・".join(f"{agent} {counts[agent]}" for agent in sorted(counts))
     work = t["startedWithWork"]
-    return (
+    line = (
         f"- 統計：対象日記 {len(notes)}件（{agents}）／資料探し {t['lookups']}回（前週比 {delta['lookups']:+d}）"
         f"・読込失敗 {t['readFailures']}件・再検索 {t['repeatedSearches']}件・再読 {t['rereadFiles']}件"
         f"・広走査 {t['broadScans']}件・拒否 {t['rejections']}件・確定訂正 {t['confirmedCorrections']}件"
-        f"／Action事前読込 {t['readActionBeforeWork']}/{work}・記録 {t['recordedInNotes']}/{work}"
     )
+    if actions:
+        line += f"／Action事前読込 {t['readActionBeforeWork']}/{work}・記録 {t['recordedInNotes']}/{work}"
+    return line
 
 
 def _brief(item: Row, width: int) -> str:
@@ -554,7 +556,7 @@ def _build_week(
         "maxDrilldownRequests": requests_limit,
         "catalog": allowed,
         "baton": reference,
-        "signals": signals(notes, stats, actions),
+        "signals": signals(notes, stats, actions, use_actions=config.vault.actions.dir is not None),
         "topConversations": evidence.top(stats),
     }
     try:
@@ -587,7 +589,9 @@ def _build_week(
         record.update(
             schemaVersion="3.0.0",
             week=week,
-            statisticsLine=statistic(notes, stats.overall, delta["totals"]),
+            statisticsLine=statistic(
+                notes, stats.overall, delta["totals"], actions=config.vault.actions.dir is not None
+            ),
             checkedAcceptedIds=checked_accepted,
         )
         record["aiDailies"] = [{k: n[k] for k in ("id", "agent", "date", "stem", "path")} for n in notes]

@@ -233,8 +233,11 @@ def action_rules(conversation: Conversation, row: dict[str, Any] | None, context
 
     Work is a commit, a registered scheduled task or a written file other than an Action note and
     the application's own or scratch files. A Notes line counts only when it matches the configured
-    record-line format and cites this session (clue B).
+    record-line format and cites this session (clue B). Without Action notes (vault.actions.dir: null)
+    there is no rule to check, and the model must not read the zeros as broken rules.
     """
+    if not context.actions_dir:
+        return {"work": False}
     events = _all_events(conversation)
     times = {e["evidenceId"]: context.local(e["timestamp"]) for e in events if e.get("timestamp")}
     facts = list(conversation.session["facts"])

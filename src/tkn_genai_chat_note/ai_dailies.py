@@ -176,7 +176,7 @@ def diary_items(conversations: list[Conversation], day: date, links: LinkResult,
     return items, idle
 
 
-def _trouble_lines(items: list[DiaryItem], summary: dict[str, Any]) -> list[str]:
+def _trouble_lines(items: list[DiaryItem], summary: dict[str, Any], *, actions: bool = True) -> list[str]:
     failures = summary["readFailures"]
     failure_text = f"読み込みの失敗 {sum(failures.values())}件"
     if failures:
@@ -190,7 +190,9 @@ def _trouble_lines(items: list[DiaryItem], summary: dict[str, Any]) -> list[str]
         "（語句で拾った候補で、確かめていない）",
     ]
     rules = summary["actionRules"]
-    if rules["startedWithWork"]:
+    if not actions:
+        pass  # vault.actions.dir: null
+    elif rules["startedWithWork"]:
         lines.append(f"- Actionの規則：この日に始まり作業（commit・ファイルの作成など）をした会話 "
                      f"{rules['startedWithWork']}件のうち、作業の前にActionを読んだ {rules['readActionBeforeWork']}件、"
                      f"ActionのLog・Notesにこの会話を根拠にした行がある {rules['recordedInNotes']}件")
@@ -233,7 +235,8 @@ def render_note(config: AppConfig, day: date, items: list[DiaryItem], summary: d
         actions = [redact(a) for a in actions]
         title = redact(title)
         limit = config.processes.ai_dailies.max_output_chars - 1
-        body, description = diary_page(extraction, summary, daily_stem, limit)
+        body, description = diary_page(extraction, summary, daily_stem, limit,
+                                       actions=config.vault.actions.dir is not None)
     note_type = settings.type if PLAIN.fullmatch(settings.type) else _yaml(settings.type)
     lines = ["---", f"type: {note_type}", f"schemaVersion: {_yaml(settings.schema_version)}",
              f"title: {_yaml(title)}", f"description: {_yaml(description)}"]
@@ -252,7 +255,8 @@ def render_note(config: AppConfig, day: date, items: list[DiaryItem], summary: d
     done = [item.line() for item in items[:MAX_ITEMS]]
     if len(items) > MAX_ITEMS:
         done.append(f"- ほか {len(items) - MAX_ITEMS}件（数え上げのJSONにある）")
-    bodies = {"今日やったこと": done, "うまくいかなかったこと": _trouble_lines(items, summary)}
+    bodies = {"今日やったこと": done, "うまくいかなかったこと": _trouble_lines(
+            items, summary, actions=config.vault.actions.dir is not None)}
     for section in SECTIONS:
         lines += [f"## {section}", ""]
         if bodies.get(section):
