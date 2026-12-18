@@ -190,7 +190,8 @@ def open_sources(config: AppConfig) -> SourceScan:
                 # The marker must belong to the same application and source, or evidence IDs would mix.
                 source.view = ArchiveView(settings.archive, profile=settings.app, source_id=settings.source_id)
             except ArchiveError as exc:
-                LOGGER.warning("Chat source %s: the archive is not readable: %s", name, exc)
+                # The command warns once at the end of the run (`archive_warnings`).
+                LOGGER.info("Chat source %s: the archive is not readable: %s", name, exc)
                 source.notes.append({"location": "archive", "reason": "unreadable", "detail": str(exc)})
         if settings.reads_app:
             root = settings.app_root.expanduser()
@@ -209,6 +210,23 @@ def open_sources(config: AppConfig) -> SourceScan:
             source.codex_titles = _codex_titles(source)
         scan.sources.append(source)
     return scan
+
+
+def archive_warnings(sources: list[dict[str, Any]], skipped: list[dict[str, Any]]) -> list[str]:
+    """One warning per configured archive that could not be opened, from the described sources of a run.
+
+    An `auto` source goes on with the application's folder, so the run itself looks normal."""
+    warnings = []
+    for item in [*sources, *skipped]:
+        name = item.get("name") or item.get("source")
+        for note in item.get("notes", []):
+            if note["location"] != "archive":
+                continue
+            effect = ("conversations the application no longer has are missing from this run"
+                      if "app" in item.get("read", []) else "no conversation of this source was read")
+            warnings.append(f"Chat source {name}: the archive is not readable: {note['detail']}; {effect}. "
+                            f"Check chat_sources.{name}.archive")
+    return warnings
 
 
 def _codex_titles(source: OpenSource) -> dict[str, list[Title]]:

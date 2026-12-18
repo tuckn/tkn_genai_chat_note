@@ -289,6 +289,17 @@ def test_uncited_sessions_unreadable_raw_and_no_drilldown(tmp_path, monkeypatch)
     assert calls[-1][2]["topConversations"][0]["tools"]
 
 
+def test_weekly_build_warns_once_when_an_archive_cannot_be_read(tmp_path, monkeypatch):
+    cfg, _vault = setup(tmp_path)
+    build_ai_dailies(cfg, end=DAY, now=NOW, dry_run=False)
+    source = next(s for s in cfg.chat_sources.values() if s.app == "claude-code")
+    source.mode, source.archive = "auto", tmp_path / "moved-archive"
+    cfg.digests.cache = False
+    offline(monkeypatch, answer)
+    report = build_ai_dreams(cfg, week=WEEK, now=NEXT, dry_run=True, no_proposals=True)
+    assert sum("the archive is not readable" in w for w in report["warnings"]) == 1
+
+
 def test_failed_contract_and_note_race_publish_no_proposals(tmp_path, monkeypatch):
     cfg, vault = setup(tmp_path)
     diary(vault, DAY)

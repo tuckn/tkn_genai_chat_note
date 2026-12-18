@@ -534,6 +534,26 @@ def test_broken_older_log_does_not_block_diary_rebuild(tmp_path, monkeypatch, cl
     assert changes(tmp_path) == []
 
 
+def test_archive_lost_before_the_memory_rescan_is_warned_once(tmp_path, monkeypatch):
+    config, _vault = setup(tmp_path)
+    build_ai_dailies(config, dry_run=False, now=NOW - timedelta(days=5))
+    load, calls = ai_dailies.load_conversations, []
+
+    def lost_on_rescan(*args):
+        loaded = load(*args)
+        calls.append(loaded)
+        if len(calls) == 2:
+            source = next(s for s in loaded.sources if s["app"] == "claude-code")
+            source["notes"].append({"location": "archive", "reason": "unreadable", "detail": "disconnected"})
+        return loaded
+
+    monkeypatch.setattr(ai_dailies, "load_conversations", lost_on_rescan)
+    report = build_ai_dailies(config, dry_run=False, now=NOW)
+    assert len(calls) == 2
+    warning, = report["warnings"]
+    assert "disconnected" in warning
+
+
 @pytest.mark.parametrize("disabled", [False, True])
 def test_gap_without_enabled_claude_chat_source(tmp_path, disabled, monkeypatch):
     _, vault = setup(tmp_path)

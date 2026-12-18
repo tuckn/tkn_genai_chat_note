@@ -776,7 +776,7 @@ def build_ai_dreams(
         alert = any(r["zeroAdoptionAlert"] for r in results)
         if alert:
             LOGGER.warning("Open candidates without decisions over %s memory weeks", settings.zero_adoption_weeks_alert)
-        warnings = redact_value([*issues, *(w for r in results for w in r["warnings"])])
+        warnings = redact_value(list(dict.fromkeys([*issues, *(w for r in results for w in r["warnings"])])))
         for warning in warnings:
             LOGGER.warning("%s", warning)
         report = {

@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from .chat_sources import conversation_files, conversation_key, open_sources
+from .chat_sources import archive_warnings, conversation_files, conversation_key, open_sources
 from .config import AppConfig
 from .digests import DigestContext, DigestStore, digest_cache_root
 from .memory_sources import protect_memory
@@ -493,6 +493,7 @@ def link_actions(config: AppConfig, *, dry_run: bool, as_of: date | None = None,
         "generativeAiUsed": False,
         "sources": loaded.sources,
         "skippedSources": loaded.skipped,
+        "warnings": archive_warnings(loaded.sources, loaded.skipped),
         "digests": dict(loaded.digest_status),
         "digestCache": config.digests.cache,
         "readFrom": {location: loaded.read_from.get(location, 0) for location in ("app", "archive")},

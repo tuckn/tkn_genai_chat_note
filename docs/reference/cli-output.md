@@ -56,6 +56,12 @@ inspect its complete plan without persistent changes.
 | `status` | Last saved coverage/status; no live scan added |
 | `build-report` | Existing usage report counters, warnings and artifact paths |
 
+`actions link`, `ai-dailies build` and `ai-dreams build` return `warnings` as a list of strings
+(`[]` when there are none), also in the saved report. A configured archive (`chat_sources.<name>.archive`)
+that cannot be opened adds one, naming the source, the reason and the setting. It does not change the
+exit code by itself, and stdout carries it under `--quiet` too. `ai-dreams build` checks archives only
+when it reads conversation files.
+
 ## Exit codes and error handling
 
 0 means command success, 1 operation/configuration/validation failure, 2 argument

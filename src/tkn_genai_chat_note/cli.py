@@ -400,6 +400,8 @@ def _run(args: argparse.Namespace, pending: list[dict[str, Any]], targets: dict[
         LOGGER.info("Matching conversations with Action notes (no Vault writes, no generative AI)")
         result = link_actions(config, dry_run=args.dry_run, as_of=args.as_of, days=args.days)
         save(result)
+        for warning in result["warnings"]:
+            LOGGER.warning("%s", warning)
         decisions = result["decisions"]
         log_success(LOGGER, "actions link: %s conversations; linked %s, ambiguous %s, follow-up %s, unlinked %s",
                     result["conversationCount"], decisions["linked"], decisions["ambiguous"], decisions["followup"],
@@ -418,6 +420,8 @@ def _run(args: argparse.Namespace, pending: list[dict[str, Any]], targets: dict[
             label = f"{day['date']} [{day['agent']}]" if day.get("agent") else day["date"]
             LOGGER.info("%s: %s (%s conversations)%s", label, day["note"], day["conversations"],
                         f"; {day['reason']}" if day.get("reason") else "")
+        for warning in result["warnings"]:
+            LOGGER.warning("%s", warning)
         if not result["complete"]:
             if memory_deferred := result.get("memoryDeferred"):
                 LOGGER.warning("ai-dailies build: %s; memory reconciliation deferred for %s (%s): %s. "

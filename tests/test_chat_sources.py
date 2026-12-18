@@ -15,6 +15,7 @@ from test_actions_link import S1, S2, THREAD, claude, configure, lines
 from tkn_genai_chat_archiver.view import ArchiveView
 
 from tkn_genai_chat_note.action_links import link_actions
+from tkn_genai_chat_note.cli import main
 from tkn_genai_chat_note.config import load_app_config
 from tkn_genai_chat_note.runtime import PipelineError
 
@@ -145,6 +146,44 @@ def test_auto_without_the_application_folder_reads_the_archive(tmp_path: Path) -
     assert result["conversationCount"] == 5 and result["readFrom"] == {"app": 0, "archive": 7}
     assert [note["reason"] for source in result["sources"] for note in source["notes"]] == ["folder-missing"] * 2
     assert not missing.exists()
+
+
+@pytest.mark.parametrize("command", [
+    ["actions", "link", "--dry-run", "--as-of", "2026-11-05"],
+    ["ai-dailies", "build", "--no-ai", "--date", "2026-11-04"],
+])
+@pytest.mark.parametrize("quiet", [False, True])
+def test_auto_warns_when_the_archive_cannot_be_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], command: list[str], quiet: bool,
+) -> None:
+    path, _vault_root, archives = configure(tmp_path)
+    app = mirror(archives[0], tmp_path / "apps" / "claude")
+    codex_app = mirror(archives[1], tmp_path / "apps" / "codex")
+    moved = tmp_path / "moved-archive"
+    rewrite(path, chat_sources=sources({"mode": "auto", "root": str(app), "archive": str(moved)},
+                                       {"mode": "auto", "root": str(codex_app), "archive": str(archives[1])}))
+
+    code = main(["--config", str(path), *command, "--json", *(["--quiet"] if quiet else [])])
+
+    captured = capsys.readouterr()
+    result = json.loads(captured.out)
+    assert code == 0 and result["readFrom"]["app"] > 0
+    warning, = result["warnings"]  # The readable Codex archive adds none.
+    assert str(moved) in warning and "chat_sources.claude.archive" in warning and "missing from this run" in warning
+    assert captured.err.count("the archive is not readable") == (0 if quiet else 2)  # Progress, then the warning.
+    assert ("chat_sources.claude.archive" in captured.err) is not quiet
+    saved = result.get("reportJsonPath") or result["reportPath"]
+    assert json.loads(Path(saved).read_text("utf-8"))["warnings"] == result["warnings"]
+
+
+def test_archive_warnings_cover_a_skipped_source_and_stay_empty_otherwise(tmp_path: Path) -> None:
+    path, _vault_root, archives = configure(tmp_path)
+    assert run(path, tmp_path)[0]["warnings"] == []
+    rewrite(path, chat_sources=sources({"mode": "archive", "archive": str(archives[0])},
+                                       {"mode": "archive", "archive": str(tmp_path / "moved")}))
+    result, _rows = run(path, tmp_path)
+    warning, = result["warnings"]
+    assert "chat_sources.codex.archive" in warning and "no conversation of this source was read" in warning
 
 
 def test_app_mode_without_the_folder_skips_the_source(tmp_path: Path) -> None:

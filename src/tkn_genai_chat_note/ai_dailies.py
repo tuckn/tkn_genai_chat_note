@@ -41,6 +41,7 @@ from .ai_daily_metrics import activity_dates, day_metrics, score, start_date, st
 from .ai_daily_render import diary_page, item_line
 from .ai_daily_text import SECTIONS, redact, redact_value
 from .api_inference import ApiClient
+from .chat_sources import archive_warnings
 from .config import AppConfig
 from .digests import PASTED_BLOCK, DigestContext
 from .generation_usage import usage_totals
@@ -495,6 +496,7 @@ def _build(config: AppConfig, dates: list[date], now: datetime, paths: PathText,
         "; ".join(filter(None, (incomplete_inputs(loaded, app=a, source_apps=source_apps) for a in requested_agents)))
         if requested_agents is not None else incomplete_inputs(loaded)
     )
+    warnings = archive_warnings(loaded.sources, loaded.skipped)
     changes: dict[date, list[dict[str, Any]]] = {}
     memory_deferred = None
     if history:
@@ -505,6 +507,8 @@ def _build(config: AppConfig, dates: list[date], now: datetime, paths: PathText,
         if claude and history.start < dates[0] and any(s.app == "claude-code" for s in history.sources.values()):
             evidence = load_conversations(config.model_copy(update={"chat_sources": claude}),
                                           context, files_since(config, history.start))
+            # An archive can become unreadable between the two scans.
+            warnings = list(dict.fromkeys([*warnings, *archive_warnings(evidence.sources, evidence.skipped)]))
         reason = incomplete_inputs(evidence, app="claude-code", source_apps=source_apps)
         changes = history.collect(
             evidence.conversations.values(), context, run_root if dry_run else None,
@@ -640,6 +644,7 @@ def _build(config: AppConfig, dates: list[date], now: datetime, paths: PathText,
         "vaultWritten": not dry_run and any(
             item["note"] in {"created", "rebuilt", "appended"} for item in results),
         "notes": counts, "days": results, "sources": loaded.sources, "skippedSources": loaded.skipped,
+        "warnings": warnings,
         "digests": dict(loaded.digest_status),
         "readFrom": {location: loaded.read_from.get(location, 0) for location in ("app", "archive")},
         "unreadableFiles": loaded.unreadable, "incompleteInputs": incomplete,

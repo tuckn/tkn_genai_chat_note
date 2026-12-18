@@ -15,7 +15,7 @@ from .action_links import digest_context
 from .ai_daily_input import compact
 from .ai_daily_text import redact, redact_value
 from .ai_dream_input import Row, WeekMetrics, cited_sources
-from .chat_sources import LogFile, OpenSource, SourceReadError, conversation_files, open_sources
+from .chat_sources import LogFile, OpenSource, SourceReadError, archive_warnings, conversation_files, open_sources
 from .config import AppConfig
 from .digests import DigestStore, _own_records, build_digest, evidence_id, raw_tool_error
 from .path_text import PathText
@@ -45,6 +45,7 @@ class WeekEvidence:
         if self.sources is None:
             scan = open_sources(self.config)
             self.warnings.extend(f"{s['source']}: {s['reason']}" for s in scan.skipped if s["reason"] != "disabled")
+            self.warnings.extend(archive_warnings([s.describe() for s in scan.sources], scan.skipped))
             self.open_sources_list = list(scan.sources)
             self.sources = [(s, log) for s in scan.sources for log in conversation_files(s)]
         return self.sources
