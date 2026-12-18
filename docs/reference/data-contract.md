@@ -141,6 +141,11 @@ when it is disabled). It calls no generative AI.
   (`incompleteInputs`), notes are not rebuilt (left for the next run) and existing
   counts are not replaced; new notes and additions are still written. Runs hold
   `<state_root>/ai-dailies/.lock`.
+- A diary created while an archive (`chat_sources.<name>.archive`) cannot be opened starts its body with
+  one line, `> [!warning] 会話のバックアップを開けませんでした…`, naming the settings to check, without paths.
+  A per-agent diary names the sources of its app only. The line is not added to an existing note and goes
+  when the note is rebuilt with the archive readable. It is outside the body budget after a manual edit,
+  and neither the diary model nor the weekly model receives it.
 - Optional memory sources (`memory_sources.<name>`) require `app` (`claude-code` or `codex`) and
   `root` (a directory pattern relative to its configuration file, or absolute, with home expansion
   and single-component wildcards). Scan recursively. Match `include` against file names (default

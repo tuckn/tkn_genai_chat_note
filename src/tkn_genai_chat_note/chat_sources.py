@@ -212,6 +212,14 @@ def open_sources(config: AppConfig) -> SourceScan:
     return scan
 
 
+def unreadable_archives(sources: list[dict[str, Any]], skipped: list[dict[str, Any]],
+                        app: str | None = None) -> list[str]:
+    """The chat_sources entries whose archive could not be opened, optionally of one application."""
+    return [str(item.get("name") or item.get("source")) for item in [*sources, *skipped]
+            if (app is None or item.get("app") == app)
+            and any(note["location"] == "archive" for note in item.get("notes", []))]
+
+
 def archive_warnings(sources: list[dict[str, Any]], skipped: list[dict[str, Any]]) -> list[str]:
     """One warning per configured archive that could not be opened, from the described sources of a run.
 

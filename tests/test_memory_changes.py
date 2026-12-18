@@ -18,7 +18,8 @@ from test_ai_daily_generation import offline
 from tkn_genai_chat_note import ai_dailies
 from tkn_genai_chat_note.ai_dailies import build_ai_dailies
 from tkn_genai_chat_note.ai_daily_context import previous_carry_texts
-from tkn_genai_chat_note.ai_dream_input import CITATION
+from tkn_genai_chat_note.ai_daily_text import ARCHIVE_NOTICE
+from tkn_genai_chat_note.ai_dream_input import CITATION, discover
 from tkn_genai_chat_note.chat_sources import OpenSource, SourceReadError
 from tkn_genai_chat_note.cli import main
 from tkn_genai_chat_note.config import load_app_config
@@ -532,6 +533,69 @@ def test_broken_older_log_does_not_block_diary_rebuild(tmp_path, monkeypatch, cl
     else:
         assert report["complete"] and "memoryDeferred" not in report
     assert changes(tmp_path) == []
+
+
+@pytest.mark.parametrize("ai", [False, True])
+def test_a_new_diary_names_the_unreadable_archive_until_it_is_back(tmp_path, monkeypatch, ai):
+    config, vault = setup(tmp_path, separate=True, ai=ai)
+    config.memory_sources = {}  # Their reconciliation is deferred too, which makes the run incomplete.
+    calls = offline(monkeypatch)
+    source = config.chat_sources["claude"]
+    source.mode, source.archive = "auto", tmp_path / "moved-archive"
+    note = vault / "ai-dailies/2026/20261104 Claude Code.md"
+
+    created = build_ai_dailies(config, dry_run=False, now=NOW, agents=["claude-code"])
+    text = note.read_text(encoding="utf-8")
+    assert created["complete"] and created["notes"] == {"created": 1}
+    line, = [row for row in text.splitlines() if ARCHIVE_NOTICE in row]
+    assert "`chat_sources.claude.archive`" in line and str(tmp_path) not in line
+    assert text.index(line) < text.index("## 今日やったこと")
+    assert all(ARCHIVE_NOTICE not in call[1] for call in calls)
+    # The weekly model receives the diary without the notice.
+    weekly, = discover(config, DAY - timedelta(days=DAY.weekday()), [])
+    assert ARCHIVE_NOTICE not in weekly["body"] and "## 今日やったこと" in weekly["body"]
+
+    if not ai:
+        again = build_ai_dailies(config, dry_run=False, now=NOW, agents=["claude-code"])
+        assert again["notes"] == {"unchanged": 1}
+    source.mode = "app"
+    recovered = build_ai_dailies(config, dry_run=False, now=NOW, agents=["claude-code"])
+    assert recovered["notes"] == {"rebuilt": 1}
+    assert ARCHIVE_NOTICE not in note.read_text(encoding="utf-8")
+
+    # A note that was complete when written does not get the notice later.
+    before = note.read_bytes()
+    source.mode = "auto"
+    later = build_ai_dailies(config, dry_run=False, now=NOW, agents=["claude-code"])
+    assert later["notes"] == ({"deferred": 1} if ai else {"unchanged": 1}) and note.read_bytes() == before
+
+
+def test_partial_archive_recovery_does_not_change_the_note_decision(tmp_path):
+    config, vault = setup(tmp_path, separate=True)
+    config.memory_sources = {}
+    first = config.chat_sources["claude"]
+    first.mode, first.archive = "auto", tmp_path / "moved-archive"
+    (tmp_path / "other").mkdir()
+    second = first.model_copy(update={"source_id": "other", "root": tmp_path / "other"})
+    config.chat_sources["other"] = second
+    build_ai_dailies(config, dry_run=False, now=NOW, agents=["claude-code"])
+    note = vault / "ai-dailies/2026/20261104 Claude Code.md"
+    before = note.read_bytes()
+    assert before.count(ARCHIVE_NOTICE.encode()) == 1 and b"chat_sources.other.archive" in before
+    second.mode = "app"
+    report = build_ai_dailies(config, dry_run=False, now=NOW, agents=["claude-code"])
+    assert report["complete"] and report["notes"] == {"unchanged": 1} and note.read_bytes() == before
+
+
+def test_only_the_diary_of_the_affected_agent_gets_the_notice(tmp_path):
+    config, vault = setup(tmp_path, separate=True)
+    codex = config.chat_sources["claude"].model_copy(update={
+        "app": "codex", "root": tmp_path / "codex", "mode": "auto", "archive": tmp_path / "moved-archive"})
+    (tmp_path / "codex").mkdir()
+    config.chat_sources["codex"] = codex
+    report = build_ai_dailies(config, dry_run=False, now=NOW, agents=["claude-code"])
+    assert len(report["warnings"]) == 1
+    assert ARCHIVE_NOTICE not in (vault / "ai-dailies/2026/20261104 Claude Code.md").read_text(encoding="utf-8")
 
 
 def test_archive_lost_before_the_memory_rescan_is_warned_once(tmp_path, monkeypatch):

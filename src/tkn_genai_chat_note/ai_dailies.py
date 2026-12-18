@@ -39,9 +39,16 @@ from .ai_daily_generation import COUNTS, DailyGeneration, DailyProfile, Extracti
 from .ai_daily_input import DailyContractError, _interactive, prepare_input, work_groups
 from .ai_daily_metrics import activity_dates, day_metrics, score, start_date, start_metrics, totals, work_dates
 from .ai_daily_render import diary_page, item_line
-from .ai_daily_text import SECTIONS, redact, redact_value
+from .ai_daily_text import (
+    SECTIONS,
+    archive_notice,
+    redact,
+    redact_value,
+    without_archive_notice,
+    written_archive_notice,
+)
 from .api_inference import ApiClient
-from .chat_sources import archive_warnings
+from .chat_sources import archive_warnings, unreadable_archives
 from .config import AppConfig
 from .digests import PASTED_BLOCK, DigestContext
 from .generation_usage import usage_totals
@@ -213,7 +220,7 @@ class NoteIdentity:
 
 def render_note(config: AppConfig, day: date, items: list[DiaryItem], summary: dict[str, Any],
                 daily_stem: str | None, identity: NoteIdentity, extraction: Extraction | None = None,
-                *, agent: str | None = None) -> str:
+                *, agent: str | None = None, notice: str = "") -> str:
     settings = config.vault.ai_dailies
     actions = list(dict.fromkeys(name for item in items for name in item.actions()))
     apps = agent or "・".join(APP_NAMES[app] for app in APP_NAMES if any(item.app == app for item in items))
@@ -236,6 +243,8 @@ def render_note(config: AppConfig, day: date, items: list[DiaryItem], summary: d
     lines += [f"generator: {_yaml(generator)}", "reviewStatus: unreviewed",
               f"created: {_yaml(identity.created)}", f"updated: {_yaml(identity.updated)}",
               f"noteId: {_yaml(identity.note_id)}", "---", ""]
+    if notice:
+        lines += [notice, ""]
     if extraction:
         return "\n".join(lines) + "\n" + body
     if daily_stem:
@@ -323,6 +332,7 @@ def plan_note(path: Path, day: str, record: dict[str, Any] | None, render: Calla
     original = existing_text.replace("\r\n", "\n")
     original = re.sub(rf"^{re.escape(HEADING)}[ \t]*$.*?(?=^#{{1,2}}[ \t]+|\Z)", "", original,
                       flags=re.MULTILINE | re.DOTALL)
+    original = without_archive_notice(original)
     known_text = original.casefold()
     # A themed diary may only cite a few representative sessions. Its coverage survives a human edit.
     covered = set((record or {}).get("coveredSessions", []))
@@ -624,7 +634,9 @@ def _build(config: AppConfig, dates: list[date], now: datetime, paths: PathText,
                                       incomplete=agent_incomplete, idle=idle, context=context, actions=actions,
                                       previous=previous_by_app.get(app, ""), generation=generation,
                                       agent_app=app, agent_name=agent_name,
-                                      memory=memory_section(changes.get(day, []), app))
+                                      memory=memory_section(changes.get(day, []), app),
+                                      notice=archive_notice(
+                                          unreadable_archives(loaded.sources, loaded.skipped, app)))
             previous_by_app[app] = prev
             if generation:
                 result.update(generation.stats())
@@ -732,7 +744,7 @@ def _build_day(config: AppConfig, day: date, items: list[DiaryItem], now: dateti
                idle: list[dict[str, Any]], context: DigestContext, actions: list[ActionNote],
                previous: str, generation: DailyGeneration | None,
                agent_app: str | None = None, agent_name: str | None = None,
-               memory: str = "") -> tuple[dict[str, Any], str]:
+               memory: str = "", notice: str = "") -> tuple[dict[str, Any], str]:
     summary = totals([{"day": item.day, "start": item.start} for item in items])
     path, relative = _target(config, day, agent=agent_name)
     daily_stem = _daily_stem(config, day)
@@ -759,8 +771,14 @@ def _build_day(config: AppConfig, day: date, items: list[DiaryItem], now: dateti
         return extractions[key]
 
     def render(identity: NoteIdentity) -> str:
+        seen = _read(path)
+        shown = notice
+        if seen is not None:
+            # While inputs are incomplete an existing note is only compared: keep the notice it has, so that
+            # a changed set of unreadable archives is not a difference. A complete run drops it.
+            shown = written_archive_notice(seen.decode("utf-8-sig", errors="replace")) if incomplete else ""
         return render_note(config, day, items, summary, daily_stem, identity,
-                           extract(items, "day") if generation else None, agent=agent_name) + memory
+                           extract(items, "day") if generation else None, agent=agent_name, notice=shown) + memory
 
     def additions(new: list[DiaryItem], used: int) -> list[str]:
         nonlocal omitted_additions

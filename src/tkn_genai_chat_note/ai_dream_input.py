@@ -15,7 +15,7 @@ from pathlib import Path
 from string import Formatter
 from typing import Any
 
-from .ai_daily_text import redact, redact_value
+from .ai_daily_text import redact, redact_value, without_archive_notice
 from .config import AppConfig
 from .process_settings import AGENT_DISPLAY_NAMES
 from .runtime import PipelineError
@@ -118,7 +118,7 @@ def discover(
             sources.extend({"app": a, "sourceId": s, "sessionId": sid} for a, s, sid in EVIDENCE.findall(body))
             sessions = sorted({s["sessionId"] for s in sources})
             notes.append(redact_value({"id": f"D{len(notes) + 1}", "date": day.isoformat(), "stem": path.stem,
-                                       "agent": str(agent), "actions": links, "body": body,
+                                       "agent": str(agent), "actions": links, "body": without_archive_notice(body),
                                        "sessionIds": sessions, "citations": sources, "path": relative}))
     counts = Counter(d["stem"].casefold() for d in notes)
     filename_has_date = _dated_filename(loc.filename)
