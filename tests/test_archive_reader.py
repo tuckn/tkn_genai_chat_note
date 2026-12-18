@@ -297,7 +297,7 @@ def test_decoded_copies_are_reused_and_unused_ones_pruned(tmp_path: Path) -> Non
     decoded = decoded_root / digest[:2] / f"{digest}.jsonl"
     assert decoded.read_bytes() == content
     stale = decoded_root / "ab" / ("ab" + "0" * 62 + ".jsonl")
-    stale.parent.mkdir()
+    stale.parent.mkdir(exist_ok=True)  # The content holds tmp_path, so its own digest can start with "ab" too.
     stale.write_bytes(b"old")
     modified = decoded.stat().st_mtime_ns
 
