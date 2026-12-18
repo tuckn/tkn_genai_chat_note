@@ -206,6 +206,8 @@ tkn-genai-chat-note actions link --dry-run --days 14 --as-of 2026-11-05
 
 ### 3.2. AIの日記を作る
 
+ノートの形は[生成するノートの仕様](docs/reference/generated-notes_ja.md#aiの日記aidaily)を参照してください。
+
 ```shell
 tkn-genai-chat-note ai-dailies build --dry-run
 tkn-genai-chat-note ai-dailies build
@@ -322,6 +324,8 @@ tkn-genai-chat-note build-report --no-open
 
 ### 3.7. 週次の振り返りを作る
 
+週のノートと記憶の形、採否の書き方は[生成するノートの仕様](docs/reference/generated-notes_ja.md#週のノートaidream)を参照してください。
+
 ```console
 tkn-genai-chat-note ai-dreams build --week 2026-W48 --weeks 4 --dry-run
 tkn-genai-chat-note ai-dreams build
@@ -389,6 +393,10 @@ tkn-genai-chat-note review-notes due --dry-run --json --full-output
 
 ### 4.2. tkn-genai-chat-archiverのアーカイブを読む
 
+AIの日記・週の振り返り・`actions link` は、設定の `chat_sources` に書いたアーカイブを読みます。archiverのコマンドや設定ファイルは使いません。`archive` には、archiverの `archive_root` と同じ場所を書いてください。役割の分担、`mode` の選び方、移すときの手順、開けないときの警告は、[archiverとの関係と設定](docs/reference/chat-archiver_ja.md)にまとめています。
+
+次は、`clone`・`pull`・`scheduled-run` などが使うRawの場所（`sources.<id>.raw_root`）の扱いです。
+
 `raw_root` に `.tkn-genai-chat-archive.json` があると、そのフォルダはarchiverが保管するRawのアーカイブとして扱い、このCLIは読むだけにします。
 
 - アーカイブの所有マーカーの `profile` が `codex`、`sourceId` が設定のsource IDと一致しなければ、何も書かずに止まります。
@@ -398,6 +406,10 @@ tkn-genai-chat-note review-notes due --dry-run --json --full-output
 
 詳細は[Data contract](docs/reference/data-contract.md#archive-managed-raw)を参照してください。
 
+### 4.3. 文書の一覧
+
+- [生成するノートの仕様](docs/reference/generated-notes_ja.md)：AIの日記・週のノート・記憶の形と、書き換え・採否の決まり
+- [tkn-genai-chat-archiverとの関係と設定](docs/reference/chat-archiver_ja.md)
 - [設計案：役割の作り替え](docs/design/role-redesign_ja.md)
 - [Review Note仕様（日本語）](docs/reference/review-note-format_ja.md)
 - [Review Note contract（English）](docs/reference/review-note-format.md)

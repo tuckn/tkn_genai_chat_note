@@ -8,7 +8,9 @@ This display-only boundary does not change any file or Python API contract below
 
 This is the file interface for consumers of captured Codex conversations and calendar
 reviews. For operation, see the [README](../../README.md); for review content, see the
-[Review Note contract](review-note-format.md).
+[Review Note contract](review-note-format.md). In Japanese, [generated notes](generated-notes_ja.md) describes
+the diary, weekly and memory notes, and [archiver setup](chat-archiver_ja.md) the relation to
+tkn-genai-chat-archiver.
 
 ## Ownership and processing
 
