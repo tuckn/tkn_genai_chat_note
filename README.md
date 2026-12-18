@@ -53,6 +53,167 @@
 | Rawの取得・正規化 | `clone`・`pull`・`raw ingest` | Rawの保管はarchiverに移りました。archiverのアーカイブは読むだけです（[4.2節](#42-tkn-genai-chat-archiverのアーカイブを読む)） |
 | 利用量レポート | `build-report` | 残します |
 
+### 1.5. 日記・週報・記憶ができるまで
+
+日記は `ai-dailies build`、週報と記憶は `ai-dreams build` が作ります。日記が週報と記憶の材料になるので、日記を先に作ります。2つのコマンドは、定期実行に登録するか、手で実行します（`scheduled-run` は、どちらも作りません）。
+
+| 作るもの | コマンド | 主な材料 | 書く場所 |
+| --- | --- | --- | --- |
+| 日記（AIの日記） | `ai-dailies build` | 前日の会話 | `vault.ai_dailies` |
+| 週報（週の振り返り、週のノート） | `ai-dreams build` | 終わった週の日記 | `vault.ai_dreams` |
+| 記憶（Memory） | `ai-dreams build`（週報と同じ実行） | 週報の気づき、各アプリのMemoryの変更 | `vault.ai_memories`（設定したときだけ） |
+
+ここでいう「記憶」は、このCLIがVaultに1件1ファイルで置くノートです。Claude CodeやCodexが自分で持つMemoryは「各アプリのMemory」と書き、このCLIは読むだけです。
+
+図は、生成AIを使う本番の実行を表します。`--dry-run` ではVaultに書かず、プレビューを `processes.state_root` に書きます。
+
+#### 日記
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant CLI as ai-dailies build
+    participant Log as 会話ログ<br/>（アプリの保存場所・アーカイブ）
+    participant Mem as 各アプリのMemory
+    participant Vault
+    participant AI as 生成AI
+    participant Data as data_root<br/>state_root
+
+    opt memory_sources を設定したとき
+        CLI->>Mem: ファイルの今の状態を読む
+    end
+    CLI->>Vault: Actionを読む
+    CLI->>Log: 対象日の会話を読む
+    Note over CLI: 会話の要点を作り、Actionと対応づける
+    opt memory_sources を設定したとき
+        CLI->>Data: 前回との差を、日付・AI別の変更記録に残す
+    end
+
+    loop 日付ごと（AI別の設定なら、さらにAIごと）
+        alt 会話がない
+            Note over CLI: 日記を作らずに次へ進む
+        else 会話がある
+            Note over CLI: 検索の繰り返し・読み込みの失敗などを数える
+            CLI->>Vault: 既存の日記、前日の持ち越し、記憶の索引を読む
+            CLI->>AI: 会話、数え上げ、参考情報を渡す
+            AI-->>CLI: 5節の項目と根拠
+            Note over CLI: 根拠と引用を元の会話と照合する
+            opt 照合に通らない
+                CLI->>AI: 理由を添えて1回だけ直させる
+                AI-->>CLI: 直した項目
+            end
+            alt 直しても通らない
+                CLI->>Data: 理由をreport.jsonに残す（日記は書かない）
+            else 新しい日記、またはCLIが書いたまま
+                CLI->>Vault: 日記を作る・作り直す
+            else 本人が変えた日記
+                CLI->>Vault: 載っていない会話だけを末尾に足す
+            end
+            CLI->>Data: 数え上げを残す（日記を書いたときは、その内容のハッシュも）
+        end
+    end
+```
+
+- 生成AIが書くのは「今日やったこと」「うまくいったこと」「うまくいかなかったこと」「本人から学んだこと」「持ち越し」の5節です。「記憶に残したこと」は、変更記録からCLIが書きます。
+- 同じ入力の応答がキャッシュにあれば、生成AIを呼びません。キャッシュの応答も、使う前に照合します。
+- 本人が消した・移した日記は、書き直しません。読めない会話があるときや、本人が変えてから30分以内のときは、既存の日記に触らず次の実行に回します。
+
+詳しくは[3.2節](#32-aiの日記を作る)を参照してください。
+
+#### 週報
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant CLI as ai-dreams build
+    participant Vault
+    participant Data as data_root
+    participant AI as 生成AI
+    participant Log as 会話ログ
+
+    CLI->>Vault: 対象の週の日記と、既存の週報を読む
+    alt 日記がない、または本人が週報を変えた・消した
+        Note over CLI: 週報を書かずに終える
+    else 週報を作る・作り直す
+        CLI->>Data: 今週と前週の数え上げ、前週の記録を読む
+        CLI->>AI: 日記、数え上げ、前週の仮説を渡す
+        AI-->>CLI: つまずきの原因、本人についての推測、気づき、確かめたい会話
+        Note over CLI: 根拠を日記と照合する
+        opt 確かめたい会話がある
+            CLI->>Log: その会話の原文を抜き出す
+            CLI->>AI: 原文の抜粋を足して渡す
+            AI-->>CLI: 確かめ直した結果
+        end
+        opt vault.ai_memories を設定したとき
+            Note over CLI: 記憶を整理する（次の図）
+        end
+        CLI->>Vault: 日記・週報・記憶が途中で変わっていないか確かめる
+        alt 変わっていた
+            Note over CLI: 何も書かず、次の実行に回す
+        else 変わっていない
+            CLI->>Vault: 記憶と索引、週報の順に書く
+            CLI->>Data: 週の記録を残す（翌週の材料）
+        end
+    end
+```
+
+- 生成AIの呼び出しは、記憶の整理と修復を含めて、1週につき4回までです。修復は1週に1回です。
+- 記憶を使わないときは、週報だけを書き、最後の節に短い気づきを載せます。
+
+詳しくは[3.7節](#37-週次の振り返りを作る)を参照してください。
+
+#### 記憶（Memory）
+
+週報の図の「記憶を整理する」と、その後の採否です。
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User as 本人（会話の中で）
+    participant CLI as ai-dreams build
+    participant Data as data_root
+    participant Ref as 正本<br/>（指示書・Skill・本人のノート・Action）
+    participant Mem as 各アプリのMemory
+    participant AI as 生成AI
+    participant Store as 記憶のフォルダ
+
+    CLI->>Store: 既存の記憶と採否を読む
+    opt memory_sources を設定したとき
+        CLI->>Data: 1週間分の変更記録を読む
+        CLI->>Mem: 変わったMemoryの今の本文を読む
+    end
+    CLI->>Ref: 見出しと本文を読む
+    opt 呼び出しの回数に余裕があるとき
+        CLI->>AI: 正本の目次と既存の記憶を渡す
+        AI-->>CLI: 読みたい箇所
+    end
+    CLI->>AI: 週報の気づき、Memoryの変更、正本の抜粋、日記を渡す
+    AI-->>CLI: Memoryの変更の区分と、記憶の追加・更新・統合などの案
+    Note over CLI: 根拠、重複、件数の上限、採否済みかを確かめる
+    CLI->>Store: 通った案を1件1ファイルで書き、索引を作り直す
+    Note over CLI,Store: ここまでが週報と同じ実行
+
+    User->>Store: 候補・仮説と、その根拠を読む
+    alt 採る
+        User->>Ref: 認めた内容を書く
+        User->>Store: adopted と書いた先を記録する
+    else 却下する
+        User->>Store: rejected と理由を記録する
+    else 保留する
+        Note over User: 何も変えない（openのまま）
+    end
+
+    Note over CLI,Store: 次の週の実行
+    CLI->>Store: 採否を読み、openの記憶だけを索引に載せる
+```
+
+- 記憶の種類は4つです。`candidate`（正本を変える候補）と `hypothesis`（本人についての未確認の推測）は、本人の採否を待ちます。`tendency`（傾向）と `fact`（事実）は観察を続け、8週（既定）根拠が増えなければ索引から外します。
+- 各アプリのMemoryの変更は、区分が `share`・`conflict`・`action-gap` なら候補、`inference` なら仮説の材料になります。`already` と `app-only` は件数だけを週報に載せます。
+- CLIは正本を書き換えません。採った内容は、本人か、本人と会話するAIが正本に書きます。採った・却下した記憶と同じ内容は、出し直しません。
+- 本人が本文を変えた記憶には、根拠のリンクと更新日時だけを足します。
+
+詳しくは[3.7節](#37-週次の振り返りを作る)と[Data contract](docs/reference/data-contract.md#weekly-reflections-and-memory-notes)を参照してください。
+
 ## 2. セットアップ
 
 Python 3.11以上とuvを使います。生成AIのCLI（Codex・Claude Codeなど）は別にインストールしてログインしてください。
