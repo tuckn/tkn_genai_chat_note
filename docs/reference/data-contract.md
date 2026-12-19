@@ -325,7 +325,8 @@ noteId: "c8225a62-e2e3-4a30-943d-c14dd3e79327"
   list) and a quoted ISO 8601 `decidedAt` with offset. Confirmed hypotheses go to
   the place named by `notes.dreams.hypothesis_target` (default `本人についてのノート`). The CLI writes that
   setting as `proposedTarget`, whatever the model answers.
-  For rejection set `memoryStatus: rejected`, `decidedAt` and a short `decisionReason`. Update
+  For rejection set `memoryStatus: rejected` and `decidedAt`. Both decisions also record why the
+  person decided so in a short `decisionReason`; notes adopted before 2026-12-19 can have it empty. Update
   `updated`. Preserve `noteId`, creation time, filename and evidence. `reviewStatus` is independent.
   No separate judgment ledger exists. The CLI reads current decisions from this folder on each build.
 - CLI edits require `open`. Closed notes stay available for duplicate detection. A changed or

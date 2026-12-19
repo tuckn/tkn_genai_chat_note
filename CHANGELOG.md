@@ -9,6 +9,8 @@ Git で独立したバージョン更新を確認できない 0.19.x、0.26.x、
 
 ## Unreleased
 
+- Memory note contract: an adopted memory now also records why the person decided so in `decisionReason`. Before, only a rejected one did. The CLI neither writes nor requires the reason of a decision, so no command changes; a tool that records decisions should now fill it for both.
+
 - Configure each note folder independently, including folders on other drives and UNC shares.
   - Rename the top-level `vault` section to `notes` and set `schema_version: "13.0.0"`. Older configurations are rejected. Remove `dreams.target_action` and `actions.proposal_block` from the note settings and `write_proposals` and `stale_proposal_days` from `processes.ai_dreams`. Earlier entries below still use the old name `vault`.
   - Keep `notes.root` for relative paths and existing ownership keys. Omit it when all paths in use are absolute. Set `notes.dailies.dir: null` to skip links to the person's Daily.
