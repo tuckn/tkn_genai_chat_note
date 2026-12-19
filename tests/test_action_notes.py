@@ -5,9 +5,9 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from tkn_genai_chat_note.action_notes import cited_sessions, load_actions, notes_lines
 from tkn_genai_chat_note.path_text import PathText
-from tkn_genai_chat_note.process_settings import DEFAULT_RECORD_LINE, ActionSections, ActionSettings, VaultSettings
-from tkn_genai_chat_note.vault_actions import cited_sessions, load_actions, notes_lines
+from tkn_genai_chat_note.process_settings import DEFAULT_RECORD_LINE, ActionSections, ActionSettings, NotesSettings
 
 S1 = "11111111-1111-4111-8111-111111111111"
 S2 = "22222222-2222-4222-8222-222222222222"
@@ -125,8 +125,8 @@ def test_load_actions_cites_a_session_once_from_notes_and_log(tmp_path: Path) ->
         f"## 5. Log\n\n### 2026-11-13\n\n- DONE (Claude Code): In Log。根拠: Claude Code {S1}\n"
         f"- CHECKED (Codex): Another session。根拠: Codex {S2}\n",
         encoding="utf-8")
-    vault = VaultSettings(root=tmp_path, actions=ActionSettings(dir="actions"))
-    notes, issues = load_actions(vault, PathText(), 540)
+    note_folder = NotesSettings(root=tmp_path, actions=ActionSettings(dir="actions"))
+    notes, issues = load_actions(note_folder, PathText(), 540)
     assert issues == []
     assert [(note.notes_session_ids, note.record_count) for note in notes] == [({S1, S2}, 3)]
 

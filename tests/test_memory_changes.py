@@ -33,20 +33,20 @@ BODY = "UniqueBodyContent"
 
 
 def setup(root, *, separate=False, ai=False):
-    path, vault = configure(root)
+    path, note_folder = configure(root)
     doc = yaml.safe_load(path.read_text(encoding="utf-8"))
     doc["memory_sources"] = {
         "project": {"app": "claude-code", "root": "claude/projects/*/memory"},
         "personal": {"app": "codex", "root": "~/personal", "include": ["*.md", "*.txt"], "exclude": [".git", "tmp*"]},
     }
     if separate:
-        doc["vault"]["ai_dailies"] = {"filename": "{date:%Y%m%d} {agent}.md"}
+        doc["notes"]["ai_dailies"] = {"filename": "{date:%Y%m%d} {agent}.md"}
     doc["processes"]["ai_dailies"] = {"use_ai": ai}
     path.write_text(yaml.safe_dump(doc), encoding="utf-8")
     config = load_app_config(explicit_path=path, cwd=root)
     (root / CLAUDE).mkdir()
     (Path.home() / "personal").mkdir()
-    return config, vault
+    return config, note_folder
 
 
 def write(path, text=BODY, when=NOW - timedelta(days=10)):
@@ -74,7 +74,7 @@ def transcript(root, targets):
 
 
 def test_first_run_fallback_success_only_and_immutable_history(tmp_path):
-    config, vault = setup(tmp_path)
+    config, note_folder = setup(tmp_path)
     folder = tmp_path / CLAUDE
     memory = folder / "one.md"
     write(memory, HEADER + BODY)
@@ -85,7 +85,7 @@ def test_first_run_fallback_success_only_and_immutable_history(tmp_path):
     before = tree(folder)
     build_ai_dailies(config, dry_run=False, now=NOW)
     assert before == tree(folder)
-    text = read_note(vault)
+    text = read_note(note_folder)
     section = text.split(HEADING)[1]
     assert f"- Claude Code 変えた「UniqueName」［work］：First line next line（Claude Code {S1}）" in section
     assert "変えた「gone.md」" in section
@@ -100,15 +100,15 @@ def test_first_run_fallback_success_only_and_immutable_history(tmp_path):
     frozen = tree(tmp_path / DATA / "changes")
     write(memory, "other", NOW + timedelta(minutes=1))
     again = build_ai_dailies(config, dry_run=False, now=NOW + timedelta(hours=1))
-    assert again["days"][0]["note"] == "unchanged" and read_note(vault) == text
+    assert again["days"][0]["note"] == "unchanged" and read_note(note_folder) == text
     assert tree(tmp_path / DATA / "changes") == frozen
     build_ai_dailies(config, dry_run=False, now=NOW + timedelta(days=1))
     assert [r["kind"] for r in changes(tmp_path, DAY + timedelta(days=1), "claude-code")] == ["modified"]
-    assert not (vault / NOTE.replace("1104", "1105")).exists()
+    assert not (note_folder / NOTE.replace("1104", "1105")).exists()
 
 
 def test_gap_mtime_deletion_and_dry_run(tmp_path):
-    config, vault = setup(tmp_path)
+    config, note_folder = setup(tmp_path)
     codex = Path.home() / "personal"
     assert config.memory_sources["personal"].root == codex
     write(codex / "MEMORY.md")
@@ -125,12 +125,12 @@ def test_gap_mtime_deletion_and_dry_run(tmp_path):
     (codex / "gone.txt").unlink()
     before = tree(root)
     dry = build_ai_dailies(config, dry_run=True, now=NOW)
-    assert tree(root) == before and not (vault / NOTE).exists()
+    assert tree(root) == before and not (note_folder / NOTE).exists()
     text = Path(dry["days"][0]["previewPath"]).read_text(encoding="utf8")
     assert "Codex 直した「MEMORY.md」" in text and "消した「UniqueName」" in text
     assert "new.md" not in text
     build_ai_dailies(config, dry_run=False, now=NOW)
-    assert text.split(HEADING)[1] == read_note(vault).split(HEADING)[1]
+    assert text.split(HEADING)[1] == read_note(note_folder).split(HEADING)[1]
     assert changes(tmp_path, DAY - timedelta(days=2)) == []
     assert [r["kind"] for r in changes(tmp_path, DAY - timedelta(days=1))] == ["added"]
     assert sorted(r["kind"] for r in changes(tmp_path)) == ["deleted", "modified"]
@@ -139,7 +139,7 @@ def test_gap_mtime_deletion_and_dry_run(tmp_path):
 
 
 def test_per_agent_limit_no_change_and_manual_append(tmp_path):
-    config, vault = setup(tmp_path, separate=True)
+    config, note_folder = setup(tmp_path, separate=True)
     folder = tmp_path / CLAUDE
     build_ai_dailies(config, dry_run=False, now=NOW - timedelta(days=1))
     for i in range(13):
@@ -148,7 +148,7 @@ def test_per_agent_limit_no_change_and_manual_append(tmp_path):
     write(Path.home() / "personal/MEMORY.md")
     transcript(tmp_path, [(folder / "12.md", False)])
     build_ai_dailies(config, dry_run=False, now=NOW)
-    path = vault / NOTE.replace(" AI.md", " Claude Code.md")
+    path = note_folder / NOTE.replace(" AI.md", " Claude Code.md")
     text = path.read_text(encoding="utf8")
     section = text.split(HEADING)[1]
     assert section.count("- 足した") == 10 and section.endswith("- ほか3件\n")
@@ -178,17 +178,17 @@ def test_open_day_multiple_scans_and_historical_rebuild(tmp_path):
 
 
 def test_generation_is_identical_and_memory_is_outside_budget(tmp_path, monkeypatch):
-    config, vault = setup(tmp_path, ai=True)
+    config, note_folder = setup(tmp_path, ai=True)
     file = tmp_path / CLAUDE / "one.md"
     write(file, HEADER.replace("First line", "PrivateDescription" * 160) + BODY)
     transcript(tmp_path, [(file, False)])
     calls = offline(monkeypatch)
     plain = config.model_copy(update={"memory_sources": {}})
     build_ai_dailies(plain, dry_run=False, now=NOW, no_cache=True)
-    first = read_note(vault)
+    first = read_note(note_folder)
     assert HEADING not in first and not (tmp_path / DATA).exists()
     build_ai_dailies(config, dry_run=False, now=NOW, no_cache=True)
-    text = read_note(vault)
+    text = read_note(note_folder)
     assert len(calls) == 2 and calls[0][1] == calls[1][1]
     assert all(token not in calls[1][1] for token in ("UniqueName", "PrivateDescription", BODY))
     assert text.split("\n" + HEADING)[0] == first
@@ -196,9 +196,9 @@ def test_generation_is_identical_and_memory_is_outside_budget(tmp_path, monkeypa
 
 
 def test_no_changes_and_read_only_roots(tmp_path):
-    config, vault = setup(tmp_path)
+    config, note_folder = setup(tmp_path)
     build_ai_dailies(config, dry_run=False, now=NOW)
-    assert HEADING not in read_note(vault)
+    assert HEADING not in read_note(note_folder)
     config.processes.data_root = tmp_path / CLAUDE / "data"
     with pytest.raises(PipelineError, match="memory source"):
         build_ai_dailies(config, dry_run=True, now=NOW)
@@ -206,7 +206,7 @@ def test_no_changes_and_read_only_roots(tmp_path):
 
 
 def test_multiple_edit_dates_across_gap_and_no_duplicate_on_backfill(tmp_path):
-    config, vault = setup(tmp_path)
+    config, note_folder = setup(tmp_path)
     file = tmp_path / CLAUDE / "work.md"
     build_ai_dailies(config, dry_run=False, now=NOW - timedelta(days=2))
     cwd = "C:\\work"
@@ -225,7 +225,7 @@ def test_multiple_edit_dates_across_gap_and_no_duplicate_on_backfill(tmp_path):
     frozen = tree(tmp_path / DATA / "changes")
     build_ai_dailies(config, dry_run=False, now=NOW, days=2)
     assert tree(tmp_path / DATA / "changes") == frozen
-    assert "足した「UniqueName」" in (vault / NOTE.replace("1104", "1103")).read_text(encoding="utf8")
+    assert "足した「UniqueName」" in (note_folder / NOTE.replace("1104", "1103")).read_text(encoding="utf8")
 
 
 def test_first_scan_includes_early_morning_writes_only_on_their_date(tmp_path):
@@ -258,14 +258,14 @@ def test_memory_settings_forbid_invalid_layers(tmp_path):
     for text in ["unknown: 1", "app: unsupported", "include: []", "root: ' '", "exclude: ['../secret']"]:
         path = tmp_path / "config.yaml"
         source = {"app": "codex", "root": "notes", **yaml.safe_load(text)}
-        path.write_text(yaml.safe_dump({"schema_version": "12.5.0", "memory_sources": {"test": source}}),
+        path.write_text(yaml.safe_dump({"schema_version": "13.0.0", "memory_sources": {"test": source}}),
                         encoding="utf-8")
         with pytest.raises(PipelineError):
             load_app_config(explicit_path=path, cwd=tmp_path)
 
 
 def test_missing_claude_input_retries_first_scan_without_explicit_backfill(tmp_path):
-    config, vault = setup(tmp_path)
+    config, note_folder = setup(tmp_path)
     file = tmp_path / CLAUDE / "one.md"
     write(file, HEADER + BODY)
     transcript(tmp_path, [(file, False)])
@@ -283,7 +283,7 @@ def test_missing_claude_input_retries_first_scan_without_explicit_backfill(tmp_p
     assert recovered["kind"] == "changed" and recovered["evidence"][0]["sessionId"] == S1
     saved = record_path.read_bytes()
     build_ai_dailies(config, dry_run=False, end=DAY, now=NOW + timedelta(days=2))
-    assert "変えた「UniqueName」" in read_note(vault)
+    assert "変えた「UniqueName」" in read_note(note_folder)
     assert record_path.read_bytes() == saved
 
 
@@ -320,22 +320,22 @@ def test_uncreated_memory_glob_blocks_outputs_before_first_write(tmp_path, root)
 
 
 def test_edited_memory_section_does_not_consume_addition_budget(tmp_path, monkeypatch):
-    config, vault = setup(tmp_path, ai=True)
+    config, note_folder = setup(tmp_path, ai=True)
     file = tmp_path / CLAUDE / "one.md"
     write(file, HEADER + BODY)
     transcript(tmp_path, [(file, False)])
     offline(monkeypatch)
     build_ai_dailies(config, dry_run=False, now=NOW)
-    edited = read_note(vault).replace("UniqueName", "本人の訂正" * 550)
-    write(vault / NOTE, edited, NOW - timedelta(hours=1))
+    edited = read_note(note_folder).replace("UniqueName", "本人の訂正" * 550)
+    write(note_folder / NOTE, edited, NOW - timedelta(hours=1))
     write_transcript(tmp_path, S2, [record("user", "new", S2, "C:\\work", "2026-11-04T05:00:00Z")])
     report = build_ai_dailies(config, dry_run=False, now=NOW)
     assert report["days"][0]["note"] == "appended"
-    saved = read_note(vault)
+    saved = read_note(note_folder)
     assert saved.split(HEADING)[1].startswith(edited.split(HEADING)[1])
     assert S2 in saved.split("## 追加")[1]
     # A later heading ends the exemption, including earlier manual additions.
-    write(vault / NOTE, saved + "本人の追記" * 550, NOW - timedelta(hours=1))
+    write(note_folder / NOTE, saved + "本人の追記" * 550, NOW - timedelta(hours=1))
     write_transcript(tmp_path, S3, [record("user", "late", S3, "C:\\work", "2026-11-04T06:00:00Z")])
     assert build_ai_dailies(config, dry_run=False, now=NOW)["days"][0]["note"] == "deferred"
 
@@ -358,7 +358,7 @@ def test_junction_skipped_without_python312_isjunction(tmp_path, monkeypatch):
 
 
 def test_parent_reference_in_glob_matches_missing_historical_file(tmp_path):
-    _, vault = setup(tmp_path)
+    _, note_folder = setup(tmp_path)
     doc = yaml.safe_load((tmp_path / "config.yaml").read_text(encoding="utf8"))
     doc["memory_sources"]["project"]["root"] = "../claude/projects/*/memory"
     path = tmp_path / "settings/config.yaml"
@@ -366,7 +366,7 @@ def test_parent_reference_in_glob_matches_missing_historical_file(tmp_path):
     config = load_app_config(explicit_path=path, cwd=tmp_path)
     transcript(tmp_path, [(tmp_path / CLAUDE / "gone.md", False)])
     build_ai_dailies(config, dry_run=False, now=NOW)
-    assert "変えた「gone.md」" in read_note(vault)
+    assert "変えた「gone.md」" in read_note(note_folder)
 
 
 @pytest.mark.parametrize("missing_at_first_scan", [True, False])
@@ -486,7 +486,7 @@ def test_literal_component_below_glob_must_not_follow_junction(tmp_path):
 
 @pytest.mark.parametrize("claude_memory", [True, False])
 def test_broken_older_log_does_not_block_diary_rebuild(tmp_path, monkeypatch, claude_memory):
-    config, vault = setup(tmp_path)
+    config, note_folder = setup(tmp_path)
     if not claude_memory:
         del config.memory_sources["project"]
     build_ai_dailies(config, dry_run=False, now=NOW - timedelta(days=5))
@@ -507,7 +507,7 @@ def test_broken_older_log_does_not_block_diary_rebuild(tmp_path, monkeypatch, cl
 
     monkeypatch.setattr(OpenSource, "read", broken)
     report = build_ai_dailies(config, dry_run=False, now=NOW)
-    assert report["days"][0]["note"] == "rebuilt" and S2 in read_note(vault)
+    assert report["days"][0]["note"] == "rebuilt" and S2 in read_note(note_folder)
     assert not report["incompleteInputs"] and report["unreadableFiles"] == []
     metrics = json.loads(Path(report["days"][0]["metricsPath"]).read_bytes())
     assert len(metrics["conversations"]) == 2
@@ -537,12 +537,12 @@ def test_broken_older_log_does_not_block_diary_rebuild(tmp_path, monkeypatch, cl
 
 @pytest.mark.parametrize("ai", [False, True])
 def test_a_new_diary_names_the_unreadable_archive_until_it_is_back(tmp_path, monkeypatch, ai):
-    config, vault = setup(tmp_path, separate=True, ai=ai)
+    config, note_folder = setup(tmp_path, separate=True, ai=ai)
     config.memory_sources = {}  # Their reconciliation is deferred too, which makes the run incomplete.
     calls = offline(monkeypatch)
     source = config.chat_sources["claude"]
     source.mode, source.archive = "auto", tmp_path / "moved-archive"
-    note = vault / "ai-dailies/2026/20261104 Claude Code.md"
+    note = note_folder / "ai-dailies/2026/20261104 Claude Code.md"
 
     created = build_ai_dailies(config, dry_run=False, now=NOW, agents=["claude-code"])
     text = note.read_text(encoding="utf-8")
@@ -571,7 +571,7 @@ def test_a_new_diary_names_the_unreadable_archive_until_it_is_back(tmp_path, mon
 
 
 def test_partial_archive_recovery_does_not_change_the_note_decision(tmp_path):
-    config, vault = setup(tmp_path, separate=True)
+    config, note_folder = setup(tmp_path, separate=True)
     config.memory_sources = {}
     first = config.chat_sources["claude"]
     first.mode, first.archive = "auto", tmp_path / "moved-archive"
@@ -579,7 +579,7 @@ def test_partial_archive_recovery_does_not_change_the_note_decision(tmp_path):
     second = first.model_copy(update={"source_id": "other", "root": tmp_path / "other"})
     config.chat_sources["other"] = second
     build_ai_dailies(config, dry_run=False, now=NOW, agents=["claude-code"])
-    note = vault / "ai-dailies/2026/20261104 Claude Code.md"
+    note = note_folder / "ai-dailies/2026/20261104 Claude Code.md"
     before = note.read_bytes()
     assert before.count(ARCHIVE_NOTICE.encode()) == 1 and b"chat_sources.other.archive" in before
     second.mode = "app"
@@ -588,18 +588,18 @@ def test_partial_archive_recovery_does_not_change_the_note_decision(tmp_path):
 
 
 def test_only_the_diary_of_the_affected_agent_gets_the_notice(tmp_path):
-    config, vault = setup(tmp_path, separate=True)
+    config, note_folder = setup(tmp_path, separate=True)
     codex = config.chat_sources["claude"].model_copy(update={
         "app": "codex", "root": tmp_path / "codex", "mode": "auto", "archive": tmp_path / "moved-archive"})
     (tmp_path / "codex").mkdir()
     config.chat_sources["codex"] = codex
     report = build_ai_dailies(config, dry_run=False, now=NOW, agents=["claude-code"])
     assert len(report["warnings"]) == 1
-    assert ARCHIVE_NOTICE not in (vault / "ai-dailies/2026/20261104 Claude Code.md").read_text(encoding="utf-8")
+    assert ARCHIVE_NOTICE not in (note_folder / "ai-dailies/2026/20261104 Claude Code.md").read_text(encoding="utf-8")
 
 
 def test_archive_lost_before_the_memory_rescan_is_warned_once(tmp_path, monkeypatch):
-    config, _vault = setup(tmp_path)
+    config, _notes = setup(tmp_path)
     build_ai_dailies(config, dry_run=False, now=NOW - timedelta(days=5))
     load, calls = ai_dailies.load_conversations, []
 
@@ -620,7 +620,7 @@ def test_archive_lost_before_the_memory_rescan_is_warned_once(tmp_path, monkeypa
 
 @pytest.mark.parametrize("disabled", [False, True])
 def test_gap_without_enabled_claude_chat_source(tmp_path, disabled, monkeypatch):
-    _, vault = setup(tmp_path)
+    _, note_folder = setup(tmp_path)
     path = tmp_path / "config.yaml"
     doc = yaml.safe_load(path.read_bytes())
     doc["chat_sources"] = {"local": {"app": "codex", "source_id": "pc", "root": str(tmp_path / "codex")}}
@@ -646,7 +646,7 @@ def test_gap_without_enabled_claude_chat_source(tmp_path, disabled, monkeypatch)
     monkeypatch.setattr(ai_dailies, "load_conversations", diary_only)
     report = build_ai_dailies(config, dry_run=False, now=NOW)
     assert report["complete"] and "memoryDeferred" not in report
-    assert S2 in read_note(vault) and "Claude Code 足した「UniqueName」" in read_note(vault)
+    assert S2 in read_note(note_folder) and "Claude Code 足した「UniqueName」" in read_note(note_folder)
     row, = changes(tmp_path, DAY, "claude-code")
     assert row["kind"] == "added" and row["evidence"] == []
     build_ai_dailies(config, dry_run=False, now=NOW + timedelta(days=1))
@@ -655,7 +655,7 @@ def test_gap_without_enabled_claude_chat_source(tmp_path, disabled, monkeypatch)
 
 @pytest.mark.parametrize("existing", [True, False])
 def test_edit_before_cutoff_survives_later_sync_timestamp(tmp_path, existing):
-    config, vault = setup(tmp_path)
+    config, note_folder = setup(tmp_path)
     file = tmp_path / CLAUDE / "synced.md"
     if existing:
         write(file, "original")
@@ -666,7 +666,7 @@ def test_edit_before_cutoff_survives_later_sync_timestamp(tmp_path, existing):
     row, = changes(tmp_path, DAY, "claude-code")
     assert row["kind"] == "changed" and row["path"] == str(file)
     assert len({e["evidenceId"] for e in row["evidence"] if e["sessionId"] == S1}) == 2
-    assert f"（Claude Code {S1}）" in read_note(vault).split(HEADING)[1]
+    assert f"（Claude Code {S1}）" in read_note(note_folder).split(HEADING)[1]
     # Even another unstable scan and a rotated transcript must not move the edit to sync day.
     (tmp_path / "claude/projects/C--work" / f"{S1}.jsonl").unlink()
     build_ai_dailies(config, dry_run=False, now=NOW + timedelta(hours=1))
@@ -706,7 +706,7 @@ def test_pending_edit_under_linked_root_keeps_evidence_until_hash_is_stable(tmp_
 
 
 def test_invalid_yaml_calendar_date_keeps_hash_and_falls_back_to_file_name(tmp_path):
-    config, vault = setup(tmp_path)
+    config, note_folder = setup(tmp_path)
     build_ai_dailies(config, dry_run=False, now=NOW - timedelta(days=1))
     file = Path.home() / "personal/calendar.md"
     write(file, "---\nname: ignored\ndescription: 2026-02-30\n---\n" + BODY, NOW - timedelta(hours=9))
@@ -714,4 +714,4 @@ def test_invalid_yaml_calendar_date_keeps_hash_and_falls_back_to_file_name(tmp_p
     item, = json.loads((tmp_path / DATA / "snapshot.json").read_bytes())["files"].values()
     assert item["sha256"] == hashlib.sha256(file.read_bytes()).hexdigest()
     assert item["name"] == item["description"] == item["type"] == ""
-    assert "足した「calendar.md」" in read_note(vault)
+    assert "足した「calendar.md」" in read_note(note_folder)

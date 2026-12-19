@@ -12,10 +12,10 @@ from glob import has_magic
 from pathlib import Path
 from typing import Any
 
+from .action_notes import _frontmatter
 from .path_text import PathText
 from .process_settings import MemorySourceSettings
 from .runtime import PipelineError
-from .vault_actions import _frontmatter
 
 
 def _pattern(source: MemorySourceSettings) -> Path:
@@ -53,7 +53,8 @@ def roots(source: MemorySourceSettings) -> Iterator[Path]:
     yield from sorted(folders)
 
 
-def protect_memory(source: MemorySourceSettings, outputs: Iterable[Path], paths: PathText) -> None:
+def protect_memory(source: MemorySourceSettings, outputs: Iterable[Path], paths: PathText,
+                   *, within_only: bool = False) -> None:
     """Also guard destinations not yet created, including glob matches and junctions."""
     pattern = _pattern(source)
     base = _fixed_prefix(pattern)
@@ -65,7 +66,8 @@ def protect_memory(source: MemorySourceSettings, outputs: Iterable[Path], paths:
             parts = Path(paths.folder(os.path.normpath(candidate))).parts
             # A matching common prefix means either the output is inside a source, or a
             # future child of the output directory could itself become a source.
-            if any(all(fnmatch(part, glob) for part, glob in zip(parts, root, strict=False)) for root in protected):
+            if any((not within_only or len(parts) >= len(root))
+                   and all(fnmatch(part, glob) for part, glob in zip(parts, root, strict=False)) for root in protected):
                 raise PipelineError(f"output overlaps a read-only memory source: {path}")
 
 

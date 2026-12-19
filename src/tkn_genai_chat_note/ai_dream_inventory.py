@@ -6,21 +6,20 @@ import json
 import re
 from collections import Counter
 from datetime import date
-from glob import glob
 from importlib.resources import files
 from pathlib import Path
 
+from .action_notes import ActionNote, _frontmatter
 from .ai_daily_generation import DailyProfile
 from .ai_daily_input import compact
 from .ai_daily_text import redact, redact_value
 from .ai_dream_generation import DreamContractError, Generation, plain
-from .ai_dream_input import Row, cited_sources, days
+from .ai_dream_input import Row, cited_sources, days, display_path, matching_notes
 from .ai_dream_signals import attach
 from .config import AppConfig
 from .memory_changes import LABELS
 from .memory_sources import _linked
 from .process_settings import AGENT_DISPLAY_NAMES
-from .vault_actions import ActionNote, _frontmatter
 
 CATEGORIES = ("share", "already", "app-only", "conflict", "inference", "action-gap")
 ROUTE = {"share": "candidate", "conflict": "candidate", "action-gap": "candidate", "inference": "hypothesis"}
@@ -70,9 +69,8 @@ def references(
     warnings: list[str],
     rows: list[Row],
     hidden: frozenset[Path] = frozenset(),
+    locations: dict[str, Path] | None = None,
 ) -> dict[str, Row]:
-    vault = config.vault.root
-    assert vault
     refs: dict[str, Row] = {}
     seen: set[tuple[str, Path]] = set()
     hidden = frozenset(p.resolve() for p in hidden)
@@ -86,11 +84,11 @@ def references(
                 "action": action,
             }
 
-    def load(path: Path, label: str, *, local: bool = True, project: str = "") -> None:
+    def load(path: Path, label: str, *, project: str = "") -> None:
         resolved = path.resolve()
         if resolved in hidden:
             return
-        if (project, resolved) in seen or (local and not resolved.is_relative_to(vault.resolve())):
+        if (project, resolved) in seen:
             return
         if path.suffix.lower() != ".md" or not path.is_file():
             return
@@ -107,17 +105,21 @@ def references(
             else:
                 add(label, part, project)
 
-    for pattern in config.vault.dreams.reference_files:
-        path_pattern = Path(pattern).expanduser()
-        for name in sorted(glob(str(vault / path_pattern), recursive=True)):
-            path = Path(name)
-            load(path, "/".join(path.parts[-3:]), local=not path_pattern.is_absolute())
-    for path in [*catalog["instructionFiles"], *(s["path"] for s in catalog["selfNotes"])]:
-        load(vault / path, path)
-    if config.vault.dreams.project_files:
+    for path in matching_notes(config, "reference_files"):
+        load(path, "/".join(path.parts[-3:]))
+    for label in [*catalog["instructionFiles"], *(s["path"] for s in catalog["selfNotes"])]:
+        if locations and label in locations:
+            path = locations[label]
+            if path.resolve() != path:
+                continue  # The checked file became a link after the catalog was made.
+            root = config.notes.root
+            if label in catalog["instructionFiles"] and (not root or not path.resolve().is_relative_to(root.resolve())):
+                continue
+            load(path, label)
+    if config.notes.dreams.project_files:
         folders = {r["signals"]["project"]: r["folder"] for r in rows if r.get("folder")}
         for project, folder in folders.items():
-            for pattern in config.vault.dreams.project_files:
+            for pattern in config.notes.dreams.project_files:
                 for path in sorted(folder.glob(pattern)):
                     if (
                         path.suffix.lower() != ".md"
@@ -125,10 +127,11 @@ def references(
                         or any(_linked(p) for p in [path, *path.parents] if p != folder and p.is_relative_to(folder))
                     ):
                         continue
-                    load(path, f"{project} {path.relative_to(folder).as_posix()}", local=False, project=project)
+                    load(path, f"{project} {path.relative_to(folder).as_posix()}", project=project)
     for action in actions:
         add(
-            "Action " + action.stem,
+            "Action " + (display_path(action.relative_path) if Path(action.relative_path).is_absolute()
+                         else action.stem),
             "\n".join([action.title, *action.goal_lines, *(v for _, v in action.dated_notes), *action.recent_notes]),
             action=True,
         )
@@ -288,10 +291,11 @@ def organize(
     memories: dict[str, Row],
     warnings: list[str],
     hidden: frozenset[Path] = frozenset(),
+    locations: dict[str, Path] | None = None,
 ) -> tuple[list[Row], list[Row], dict[str, Row], frozenset[str]]:
     rows = changes(gen.config, monday, warnings)
     # Memories a fresh build takes out are still on disk until it publishes; do not read them back.
-    refs = references(gen.config, catalog, actions, warnings, rows, hidden)
+    refs = references(gen.config, catalog, actions, warnings, rows, hidden, locations)
     chats: dict[str, Row] = {}
     diaries = []
     for d in notes:

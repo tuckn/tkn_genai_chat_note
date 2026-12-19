@@ -9,6 +9,12 @@ Git で独立したバージョン更新を確認できない 0.19.x、0.26.x、
 
 ## Unreleased
 
+- Configure each note folder independently, including folders on other drives and UNC shares.
+  - Rename the top-level `vault` section to `notes` and set `schema_version: "13.0.0"`. Older configurations are rejected. Remove `dreams.target_action` and `actions.proposal_block` from the note settings and `write_proposals` and `stale_proposal_days` from `processes.ai_dreams`. Earlier entries below still use the old name `vault`.
+  - Keep `notes.root` for relative paths and existing ownership keys. Omit it when all paths in use are absolute. Set `notes.dailies.dir: null` to skip links to the person's Daily.
+  - Update report readers to use `noteKey` and `notesWritten`, and digest readers to use `noteTouches`.
+  - `ai-dreams build` now stops if the configured Action folder is missing. Set `notes.actions.dir: null` to work without Actions.
+
 - The command no longer assumes the author's own note folders.
   - `vault.dreams.hypothesis_target` names the place for confirmed hypotheses about the person, and is written as the `proposedTarget` of a hypothesis. The default is `本人についてのノート`. Before, every hypothesis got a fixed folder of the author's Vault. If your decision workflow relies on a folder there, set it.
   - `vault.actions.dir: null` is for a Vault without Action notes. `ai-dailies build` and `ai-dreams build` then work without Action links and leave out the Action counts. `actions link` stops, because it has nothing to match. A folder that is named but missing still stops `ai-dailies build`, so that a typing error does not drop the links, and the message now says what to set.

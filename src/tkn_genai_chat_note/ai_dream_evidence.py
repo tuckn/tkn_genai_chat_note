@@ -30,7 +30,7 @@ class WeekEvidence:
         self.monday = monday
         self.warnings = warnings
         self.context = digest_context(config, PathText(config.path_aliases))
-        self.cache = DigestStore(self.context, config.cache_root if config.digests.cache else None, read_only=True)
+        self.cache = DigestStore(self.context, config.cache_root if config.digests.cache else None)
         self.locations: dict[Key, list[Row]] = defaultdict(list)
         self.open_sources_list: list[OpenSource] | None = None
         self.sources: list[tuple[OpenSource, LogFile]] | None = None
@@ -171,7 +171,7 @@ class WeekEvidence:
                         digest = build_digest(matched_log, data, sha, self.context, source.codex_titles)
                         matched_main = True
                     else:
-                        digest, status = self.cache.load(source, log)
+                        digest, status = self.cache.read(source, log)
                         if status.startswith("unreadable"):
                             self.warnings.append(f"{sid}: {status}")
                     part = (digest or {}).get("session") or {}

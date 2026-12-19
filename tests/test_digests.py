@@ -21,14 +21,14 @@ from tkn_genai_chat_note.path_text import PathText
 
 
 @pytest.mark.parametrize("value", [
-    r"C:\work\vault\notes\a.md", "c:/work/vault/notes/a.md", "file:///C:/work/vault/notes/a.md",
-    r"\\?\C:\work\vault\notes\a.md", "/c/work/vault/notes/a.md", "/mnt/c/work/vault/notes/a.md",
-    r"D:\mirror\vault\notes\a.md", "file:///D:/mirror/vault/notes/a.md",
+    r"C:\work\notes\notes\a.md", "c:/work/notes/notes/a.md", "file:///C:/work/notes/notes/a.md",
+    r"\\?\C:\work\notes\notes\a.md", "/c/work/notes/notes/a.md", "/mnt/c/work/notes/notes/a.md",
+    r"D:\mirror\notes\notes\a.md", "file:///D:/mirror/notes/notes/a.md",
 ])
 def test_path_forms_and_aliases_normalize_to_one_text(value: str) -> None:
-    paths = PathText([["C:/work/vault", "D:/mirror/vault"]])
-    assert paths.text(value) == "c:/work/vault/notes/a.md"
-    assert paths.is_within(value, "C:\\work\\vault")
+    paths = PathText([["C:/work/notes", "D:/mirror/notes"]])
+    assert paths.text(value) == "c:/work/notes/notes/a.md"
+    assert paths.is_within(value, "C:\\work\\notes")
 
 
 def test_aliases_replace_only_whole_prefixes_and_spaces_decode() -> None:
@@ -173,3 +173,60 @@ def test_unregistering_a_scheduled_task_is_not_a_registration() -> None:
     facts = _claude_digest(records, session_id)["facts"]
     assert [fact["evidenceId"].rsplit("#L", 1)[1] for fact in facts if fact["kind"] == "scheduled-task-registered"] \
         == ["4", "6"]
+
+
+def test_raw_patch_in_external_action_folder_uses_only_relative_headers() -> None:
+    from tkn_genai_chat_note.digests import DigestContext, _NoteFinder
+
+    actions = "d:/path/to/actions"
+    finder = _NoteFinder(DigestContext(0, PathText(), "", actions, external_actions=actions))
+    patch = (
+        "*** Begin Patch\r\n"
+        "*** Update File: task one.md\r\n"
+        "@@\r\n"
+        "-see removed.md\r\n"
+        "+see added.md and 'quoted.md'\r\n"
+        "*** Delete File: ../actions/task two.md\r\n"
+        "*** End Patch\r\n"
+    )
+    assert finder.find(event("apply_patch", patch), cwd=actions) == {
+        f"{actions}/task one.md", f"{actions}/task two.md",
+    }
+
+
+@pytest.mark.parametrize(("root", "prefix"), [
+    ("/srv/actions", "/backup"),
+    ("c:/path/to/actions", "other"),
+    ("c:/path/to/actions", "/backup/"),
+    ("//server/share/actions", "/backup"),
+])
+def test_external_action_needs_path_boundary(root: str, prefix: str) -> None:
+    from tkn_genai_chat_note.digests import DigestContext, _NoteFinder
+
+    paths = PathText()
+    finder = _NoteFinder(DigestContext(0, paths, "", root, external_actions=paths.folder(root)))
+    target = f"{root}/task one.md"
+    for value in (prefix + target, f"see '{prefix}{target}' here"):
+        assert not finder.find(event("Read", {"file_path": value}), cwd="/work")
+    assert finder.find(event("Read", {"text": f"see '{target}' here"}), cwd="/work") == {target}
+
+
+def test_external_action_relative_paths_ignore_edit_contents() -> None:
+    from tkn_genai_chat_note.digests import DigestContext, _NoteFinder
+
+    actions = "/srv/actions"
+    finder = _NoteFinder(DigestContext(0, PathText(), "", actions, external_actions=actions))
+    args = {"file_path": "../other.md", "new_string": "task.md", "old_string": "old.md"}
+    assert not finder.find(event("Edit", args), cwd=actions)
+    assert finder.find(event("Edit", {**args, "file_path": "actual.md"}), cwd=actions) == {f"{actions}/actual.md"}
+    assert finder.find(event("Edit", {**args, "new_string": f"see {actions}/task.md here"}), cwd=actions) == {
+        f"{actions}/task.md"
+    }
+
+
+def test_external_action_in_a_command_recorded_as_words() -> None:
+    from tkn_genai_chat_note.digests import DigestContext, _NoteFinder
+
+    finder = _NoteFinder(DigestContext(0, PathText(), "", "/srv/actions", external_actions="/srv/actions"))
+    call = event("CommandExecution", {"command": ["bash", "-lc", "cat actions/task.md"]})
+    assert finder.find(call, cwd="/srv") == {"/srv/actions/task.md"}

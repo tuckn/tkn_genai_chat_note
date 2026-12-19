@@ -1,4 +1,4 @@
-"""Plan validated edits to a flat, Vault-owned set of AI memory notes."""
+"""Plan validated edits to a flat, CLI-owned set of AI memory notes."""
 
 from __future__ import annotations
 
@@ -9,18 +9,17 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
+from .action_notes import _frontmatter
 from .ai_dailies import _sha256
 from .ai_daily_render import _plain
 from .ai_daily_text import redact, redact_value
 from .ai_dream_generation import DreamContractError, plain
 from .ai_dream_history import similar
-from .ai_dream_input import Row, contained, week_name
+from .ai_dream_input import Row, week_name
 from .ai_dream_inventory import ROUTE, matches_change_chat
 from .config import AppConfig
-from .memory_sources import protect_memory
-from .path_text import PathText
+from .note_paths import safe_target
 from .runtime import PipelineError
-from .vault_actions import _frontmatter
 
 INDEX = "AI Memory Index.md"
 KINDS = ("candidate", "hypothesis", "tendency", "fact")
@@ -110,18 +109,6 @@ def _week(meta: Row, saved: Row) -> str:
     return max(weeks) if weeks else week_name(date.fromisoformat(str(meta["updated"])[:10]))
 
 
-def safe_target(config: AppConfig, relative: str) -> Path:
-    vault = config.vault.root
-    assert vault
-    path = contained(vault, relative)
-    action = config.vault.actions_root
-    if action and path.resolve().is_relative_to(action.resolve()):
-        raise PipelineError("dreams cannot write in vault.actions.dir")
-    for source in config.memory_sources.values():
-        protect_memory(source, [path], PathText(config.path_aliases))
-    return path
-
-
 QUANTITY = re.compile(r"(?<![\d.])\d+(?:\.\d+)?\s*(?:件|回|秒|分間|時間|人|倍|[%％])")
 
 
@@ -193,9 +180,9 @@ class MemoryPlan:
         ownership: Row,
         removed: frozenset[str] = frozenset(),
     ) -> None:
-        assert config.vault.ai_memories
-        self.dir = config.vault.ai_memories.dir
-        self.root = safe_target(config, self.dir)
+        assert config.notes.ai_memories
+        self.root = safe_target(config, "ai_memories", config.notes.ai_memories.dir)
+        self.dir = config.notes.key(self.root)
         self.config = config
         self.settings = config.processes.ai_dreams
         self.now = now
@@ -584,7 +571,7 @@ class MemoryPlan:
                 ]
             )
             if kind == "hypothesis":
-                m["proposedTarget"] = self.config.vault.dreams.hypothesis_target
+                m["proposedTarget"] = self.config.notes.dreams.hypothesis_target
             refs = [
                 *m["aiDailies"],
                 *m["chatLogs"],

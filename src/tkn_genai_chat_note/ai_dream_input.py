@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import json
 import re
 from collections import Counter, defaultdict
@@ -10,16 +11,16 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from functools import lru_cache
-from glob import escape
+from glob import escape, glob, has_magic
 from pathlib import Path
 from string import Formatter
 from typing import Any
 
+from .action_notes import ActionNote, _frontmatter, notes_lines
 from .ai_daily_text import redact, redact_value, without_archive_notice
 from .config import AppConfig
 from .process_settings import AGENT_DISPLAY_NAMES
 from .runtime import PipelineError
-from .vault_actions import ActionNote, _frontmatter, notes_lines
 
 Row = dict[str, Any]
 # Stage 2a and 2b both place display-name/session pairs in a citation at the end of a bullet.
@@ -74,19 +75,35 @@ def cited_sources(citations: list[Row], app: str, session_id: str) -> set[str | 
     return (sources - {None}) or sources
 
 
+def display_path(key: str) -> str:
+    """Portable, stable model labels even if two redacted file names coincide."""
+    path = Path(key)
+    if not path.is_absolute() and redact(key) == key:
+        return key
+    tail = "/".join(path.parts[1:][-3:]) if path.is_absolute() else key
+    tail = redact(tail).replace("[REDACTED]", "redacted")
+    tail = re.sub(r"[\[\]<>:\x22|?*\x00-\x1f]", "_", " ".join(tail.split()))
+    if not portable_target(tail):
+        tail = tail.rsplit("/", 1)[-1]
+    suffix = hashlib.sha256(key.encode()).hexdigest()[:12]
+    return f"external-{suffix}/{tail}"
+
+
 def discover(
     config: AppConfig, monday: date, warnings: list[str], *, unreadable: list[str] | None = None
 ) -> list[Row]:
-    root = config.vault.root
-    assert root is not None
-    loc = config.vault.ai_dailies
+    root = config.notes.folder("ai_dailies")
+    loc = config.notes.ai_dailies
+    template = config.notes.path(loc.dir, "ai_dailies.dir").relative_to(root).as_posix()
+    if template == ".":
+        template = ""
     notes: list[Row] = []
     for day in days(monday):
         # Match the configured template plus both historical names in the configured date folder.
-        folder = _pattern(loc.dir, day)
-        patterns = [f"{folder}/{_pattern(loc.filename, day)}", f"{folder}/{day:%Y%m%d} *.md"]
-        if "{agent}" in loc.dir:
-            legacy = "/".join(part for part in loc.dir.split("/") if part != "{agent}")
+        folder = _pattern(template, day) + "/" if template else ""
+        patterns = [folder + _pattern(loc.filename, day), f"{folder}{day:%Y%m%d} *.md"]
+        if "{agent}" in template:
+            legacy = "/".join(part for part in template.split("/") if part != "{agent}")
             patterns.append(f"{_pattern(legacy, day) + '/' if legacy else ''}{day:%Y%m%d} *.md")
         paths = sorted({p for pattern in patterns for p in root.glob(pattern)})
         for path in paths:
@@ -109,8 +126,9 @@ def discover(
             if agent not in AGENT_DISPLAY_NAMES.values() and not meta.get("agent"):
                 agent = "統合"
             links = meta.get("actions") or []
-            relative = path.relative_to(root).as_posix()
-            if redact(relative) != relative or any(c in relative for c in "[]|#^"):
+            relative = config.notes.key(path)
+            link_name = path.name if Path(relative).is_absolute() else relative
+            if redact(link_name) != link_name or any(c in link_name for c in "[]|#^"):
                 warnings.append("diary file name cannot be used as an unambiguous redacted WikiLink")
                 continue
             sources = [{"app": "codex" if a == "Codex" else "claude-code", "sessionId": sid}
@@ -119,11 +137,16 @@ def discover(
             sessions = sorted({s["sessionId"] for s in sources})
             notes.append(redact_value({"id": f"D{len(notes) + 1}", "date": day.isoformat(), "stem": path.stem,
                                        "agent": str(agent), "actions": links, "body": without_archive_notice(body),
-                                       "sessionIds": sessions, "citations": sources, "path": relative}))
+                                       "sessionIds": sessions, "citations": sources}))
+            notes[-1]["path"] = relative
     counts = Counter(d["stem"].casefold() for d in notes)
     filename_has_date = _dated_filename(loc.filename)
     for d in notes:
-        d["link"] = d["path"][:-3] if (not filename_has_date or counts[d["stem"].casefold()] > 1) else d["stem"]
+        duplicate = counts[d["stem"].casefold()] > 1
+        if duplicate and Path(d["path"]).is_absolute():
+            raise PipelineError(f"ambiguous diary WikiLink outside notes.root: {d['stem']}")
+        qualified = not Path(d["path"]).is_absolute() and (not filename_has_date or duplicate)
+        d["link"] = d["path"][:-3] if qualified else d["stem"]
     return notes
 
 
@@ -165,21 +188,61 @@ def resolve_action(name: str | None, actions: list[ActionNote]) -> ActionNote | 
     return hits[0] if len(hits) == 1 else None
 
 
+def matching_notes(config: AppConfig, field: str) -> Iterator[Path]:
+    root = config.notes.root
+    for pattern, full in zip(getattr(config.notes.dreams, field), config.notes.globs(field), strict=True):
+        if Path(pattern).is_absolute():
+            if field == "reference_files":
+                yield from sorted(Path(name) for name in glob(str(full), recursive=True))
+                continue
+            # Even an exact filename can be a symlink. Trust only the fixed directory prefix.
+            base = full.parent
+            while base != base.parent and has_magic(str(base)):
+                base = base.parent
+            # Like a pattern below the root, `**` does not walk into linked folders.
+            matches = base.glob(full.relative_to(base).as_posix())
+            physical = base.resolve()
+        else:
+            assert root is not None
+            # Keep the historical glob rules, including visibility of hidden files.
+            matches = (root.glob(pattern) if field == "self_notes" else
+                       (Path(name) for name in glob(str(full), recursive=True)))
+            physical = root.resolve()
+        yield from (p for p in sorted(matches) if p.resolve().is_relative_to(physical))
+
+
+@dataclass
+class Catalog:
+    # Only the entries go to the model. Paths are the checked real files, for references and final rechecks.
+    entries: Row
+    paths: dict[str, Path]
+
+
 def catalog(config: AppConfig, diaries: list[Row], rows: list[Row], actions: list[ActionNote],
-            warnings: list[str], hidden: frozenset[Path] = frozenset()) -> Row:
-    root = config.vault.root
-    assert root is not None
+            warnings: list[str], hidden: frozenset[Path] = frozenset()) -> Catalog:
+    root = config.notes.root
+    locations: dict[str, Path] = {}
+
+    def register(path: Path, key: str | None = None) -> str:
+        label = display_path(key or config.notes.key(path))
+        resolved = path.resolve()
+        if locations.setdefault(label, resolved) != resolved:
+            raise PipelineError(f"ambiguous note label: {label}")
+        return label
+
     self_notes = []
     # Memories a fresh build takes out must not be offered as destinations.
-    hidden = frozenset(p.resolve() for p in hidden)
-    for path in sorted({p for pattern in config.vault.dreams.self_notes for p in root.glob(pattern)}):
-        if path.is_file() and path.resolve().is_relative_to(root.resolve()) and path.resolve() not in hidden:
+    excluded = {p.resolve() for p in hidden}
+    for path in sorted(set(matching_notes(config, "self_notes"))):
+        resolved = path.resolve()
+        if path.is_file() and resolved not in excluded:
             try:
                 meta, _, _ = _frontmatter(path.read_text(encoding="utf-8-sig"))
             except (OSError, UnicodeError) as exc:
                 warnings.append(f"{path.name}: {exc}")
                 continue
-            self_notes.append({"path": path.relative_to(root).as_posix(), "title": str(meta.get("title") or path.stem)})
+            excluded.add(resolved)
+            self_notes.append({"path": register(path), "title": str(meta.get("title") or path.stem)})
     body = "\n".join(d["body"] for d in diaries)
     mentions = set(LINK.findall(body))
     for d in diaries:
@@ -187,7 +250,7 @@ def catalog(config: AppConfig, diaries: list[Row], rows: list[Row], actions: lis
             mentions.update(LINK.findall(str(link)) or [str(link)])
     known = {a.relative_path for name in mentions if (a := resolve_action(name, actions))}
     for action in actions:
-        aliases = [name for name in (action.title, *action.aliases) if len(name) >= config.vault.actions.min_name_chars]
+        aliases = [name for name in (action.title, *action.aliases) if len(name) >= config.notes.actions.min_name_chars]
         if action.stem in body or any(name in body for name in aliases):
             known.add(action.relative_path)
     texts = [body, *(event.get("target", "") for r in rows for event in [
@@ -204,8 +267,10 @@ def catalog(config: AppConfig, diaries: list[Row], rows: list[Row], actions: lis
             paths.update(MD_PATH.findall(quoted.sub(" ", LINK.sub(" ", t))))
     paths.update(m if m.lower().endswith(".md") else m + ".md" for m in LINK.findall(body))
     files: dict[str, str] = {}
-    physical_root = root.resolve()
+    physical_root = root.resolve() if root else None
     for mention in sorted(paths):
+        if root is None or physical_root is None:
+            break
         clean = mention.replace("\\", "/")
         candidate = Path(clean)
         if candidate.is_absolute():
@@ -214,16 +279,19 @@ def catalog(config: AppConfig, diaries: list[Row], rows: list[Row], actions: lis
             elif candidate.is_relative_to(physical_root):
                 clean = candidate.relative_to(physical_root).as_posix()
             elif not clean.startswith("//"):
-                # A local drive may enter the same Vault via a junction.
+                # A local drive may enter the same notes folder via a junction.
                 try:
                     clean = candidate.resolve().relative_to(physical_root).as_posix()
                 except (OSError, RuntimeError, ValueError):
                     continue
-        if instruction(clean, config.vault.instruction_files):
-            files.setdefault(clean.casefold(), clean)
-    return dict(redact_value({"selfNotes": self_notes, "instructionFiles": sorted(files.values()),
-        "actions": [{"stem": a.stem, "path": a.relative_path, "status": a.status} for a in actions
-                    if a.relative_path in known]}))
+        if instruction(clean, config.notes.instruction_files):
+            path = root / clean
+            if path.resolve().is_relative_to(physical_root):
+                files.setdefault(clean.casefold(), register(path))
+    entries = {"selfNotes": self_notes, "instructionFiles": sorted(files.values()),
+               "actions": [{"stem": a.stem, "path": register(a.path, a.relative_path), "status": a.status}
+                           for a in actions if a.relative_path in known]}
+    return Catalog(redact_value(entries), locations)
 
 
 def count(value: Any) -> int:
@@ -310,7 +378,7 @@ def metrics(config: AppConfig, monday: date, diaries: list[Row]) -> WeekMetrics:
                     raise ValueError("expected a totals mapping and a conversation list")
                 if doc.get("date", str(day)) != str(day):
                     raise ValueError("metric date differs from file name")
-                if config.vault.actions.dir is None:
+                if config.notes.actions.dir is None:
                     _without_actions(doc)
                 docs.append((doc.get("app") or path.stem[11:], doc))
             except (OSError, ValueError, AttributeError) as exc:
@@ -422,7 +490,7 @@ def signals(diaries: list[Row], stats: WeekMetrics, actions: list[ActionNote], *
             observe("action", target, d["date"], agent, [d["id"]])
 
     repeated: list[Row] = [
-        {"kind": kind, "target": target, "count": len(seen),
+        {"kind": kind, "target": display_path(target) if kind == "action" else target, "count": len(seen),
          "diaryIds": sorted(set.union(*seen.values()), key=lambda i: int(i[1:])),
          "agents": sorted({agent for _, agent in seen})}
         for (kind, target), seen in visits.items() if len(seen) > 1

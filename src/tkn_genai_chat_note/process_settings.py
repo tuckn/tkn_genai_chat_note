@@ -1,4 +1,4 @@
-"""Settings of the note processes: where conversations are read, the Vault's conventions and work folders.
+"""Settings of the note processes: where conversations are read, note conventions and work folders.
 
 Everything that differs between users (folders, file names, Frontmatter keys, statuses,
 headings and the record-line format) is configured here. The defaults are generic; a user's
@@ -7,13 +7,16 @@ actual values belong in their own config file, never in this repository.
 
 from __future__ import annotations
 
+import os
 import re
 from datetime import date
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from string import Formatter
 from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from .runtime import PipelineError
 
 # The record-line formats of an Action's Notes (design 4.3). The current form sits below a
 # `### YYYY-MM-DD` heading and names the kind in upper case: `- DECIDED (user): <conclusion>。根拠: <evidence>`
@@ -184,7 +187,7 @@ class ProcessSettings(BaseModel):
 
 
 class ActionFrontmatter(BaseModel):
-    """Frontmatter keys of an Action note; null means the Vault does not use that item."""
+    """Frontmatter keys of an Action note; null disables the item."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -214,7 +217,7 @@ class ActionSections(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    # Headings of the sections that hold record lines; every matching section is read. The Vault moved
+    # Headings of the sections that hold record lines; every matching section is read. New Actions moved
     # record lines from Notes to a new Log section on 2026-11-13; earlier Actions keep them in Notes.
     notes: str = r"^#{2,6}\s+(?:\d+\.\s*)?(?:Notes|Log)\b"
 
@@ -229,10 +232,44 @@ class ActionSections(BaseModel):
         return value
 
 
+def fixed_folder(template: str) -> Path:
+    """The complete components before the first variable component."""
+    prefix, field, _ = template.replace("\\", "/").partition("{")
+    if not field:
+        return Path(prefix)
+    return Path(prefix[:prefix.rfind("/") + 1])
+
+
+def _expand(value: str) -> str:
+    # expandvars on Windows treats pairs of percent signs in strftime as variables.
+    parts = re.split(r"(\{(?:date|agent|isoyear|isoweek)(?::[^{}]*)?\})", value)
+    text = "".join(part if i % 2 else os.path.expandvars(part) for i, part in enumerate(parts))
+    text = text.replace("\\", "/")
+    if text == "~" or text.startswith("~/"):
+        text = Path.home().as_posix() + text[1:]
+    path = Path(text)
+    if (not text.strip() or ".." in text.split("/")
+            or ((path.anchor or PureWindowsPath(text).drive) and not path.is_absolute())):
+        raise ValueError(f"use an absolute or root-relative path without '..': {value}")
+    return text
+
+
+def _folder(value: str) -> str:
+    text = _expand(value)
+    base = fixed_folder(text)
+    windows = PureWindowsPath(str(base))
+    if (base.is_absolute() and base == base.parent) or (windows.is_absolute() and windows == windows.parent):
+        raise ValueError(f"choose a fixed folder below the drive or share root: {value}")
+    components = text.removeprefix(Path(text).anchor.replace("\\", "/")).rstrip("/").split("/")
+    if any(part in ("", ".") for part in components):
+        raise ValueError(f"empty folder component: {value}")
+    return text.rstrip("/")
+
+
 class ActionSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    dir: str | None = "actions"  # null: this Vault has no Action notes; nothing is read or linked.
+    dir: str | None = "actions"  # null: this setup has no Action notes; nothing is read or linked.
     frontmatter: ActionFrontmatter = Field(default_factory=ActionFrontmatter)
     statuses: ActionStatuses = Field(default_factory=ActionStatuses)
     sections: ActionSections = Field(default_factory=ActionSections)
@@ -247,19 +284,19 @@ class ActionSettings(BaseModel):
 
     @field_validator("dir")
     @classmethod
-    def relative_folder(cls, value: str | None) -> str | None:
+    def action_folder(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        text = value.replace("\\", "/").strip("/")
-        if not text or ".." in text.split("/") or re.match(r"^[A-Za-z]:", text):
-            raise ValueError("vault.actions.dir must be a folder relative to vault.root, or null without Actions")
-        return text
+        folder = _folder(value)
+        if any(c in folder for c in "{}"):
+            raise ValueError("use a fixed Action folder")
+        return folder
 
     @field_validator("record_line")
     @classmethod
     def has_evidence_group(cls, value: str) -> str:
         if "evidence" not in re.compile(value).groupindex:
-            raise ValueError("vault.actions.record_line must define the named group 'evidence'")
+            raise ValueError("notes.actions.record_line must define the named group 'evidence'")
         return value
 
 
@@ -269,7 +306,7 @@ SAMPLE_AGENT = "Claude Code"
 
 def _date_template(value: str, *, folder: bool, allow_agent: bool = False) -> str:
     """A folder or file name with `{date:<strftime>}` (and optionally `{agent}`) fields."""
-    text = value.replace("\\", "/").strip("/") if folder else value
+    text = _folder(value) if folder else value
     allowed = {"date", "agent"} if allow_agent else {"date"}
     for _literal, field_name, spec, conversion in Formatter().parse(text):
         if field_name is None:
@@ -280,9 +317,9 @@ def _date_template(value: str, *, folder: bool, allow_agent: bool = False) -> st
         if field_name == "agent" and spec:
             raise ValueError(f"{{agent}} must not have a format specification: {value}")
     rendered = text.format(date=SAMPLE_DATE, agent=SAMPLE_AGENT) if allow_agent else text.format(date=SAMPLE_DATE)
-    parts = rendered.split("/")
-    if not rendered or ".." in parts or re.match(r"^[A-Za-z]:", rendered) or any(not part for part in parts):
-        raise ValueError(f"must be a path relative to vault.root: {value}")
+    rendered = rendered.removeprefix(Path(rendered).anchor.replace("\\", "/")) if folder else rendered
+    if not rendered or any(p in {"", ".", ".."} for p in rendered.split("/")) or "\\" in rendered:
+        raise ValueError(f"invalid note path: {value}")
     if not folder and ("/" in rendered or not rendered.casefold().endswith(".md")):
         raise ValueError(f"must be a Markdown file name without folders: {value}")
     if any(char in rendered for char in '<>:"|?*'):
@@ -305,13 +342,13 @@ class DatedNoteLocation(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    dir: str
+    dir: str | None
     filename: str
 
     @field_validator("dir")
     @classmethod
-    def relative_folder(cls, value: str) -> str:
-        return _date_template(value, folder=True)
+    def daily_folder(cls, value: str | None) -> str | None:
+        return _date_template(value, folder=True) if value is not None else None
 
     @field_validator("filename")
     @classmethod
@@ -320,6 +357,8 @@ class DatedNoteLocation(BaseModel):
 
     @model_validator(mode="after")
     def one_note_per_date(self) -> Self:
+        if self.dir is None:
+            return self
         # Every date of two years, a leap year included, must name its own note; this rejects
         # formats without the day, the month or the year, and fields such as %w or %a alone.
         first = date(2027, 1, 1)
@@ -331,13 +370,14 @@ class DatedNoteLocation(BaseModel):
         return self
 
     def relative_path(self, day: date) -> str:
+        assert self.dir is not None
         return f"{self.dir.format(date=day)}/{self.filename.format(date=day)}"
 
 
 class DailySettings(DatedNoteLocation):
     """The person's Daily (one note per date); only linked from the AI's diary, never written."""
 
-    dir: str = "dailies/{date:%Y}"
+    dir: str | None = "dailies/{date:%Y}"
     filename: str = "{date:%Y%m%d}.md"
 
 
@@ -353,7 +393,7 @@ class AiDailySettings(BaseModel):
 
     @field_validator("dir")
     @classmethod
-    def relative_folder(cls, value: str) -> str:
+    def diary_folder(cls, value: str) -> str:
         return _date_template(value, folder=True, allow_agent=True)
 
     @field_validator("filename")
@@ -380,27 +420,35 @@ class AiDailySettings(BaseModel):
         if self.per_agent:
             basenames = {p.rsplit("/", 1)[-1] for p in paths}
             if len(basenames) != len(paths):
-                raise ValueError("vault.ai_dailies.filename must include {agent} when per-agent diaries are enabled "
+                raise ValueError("notes.ai_dailies.filename must include {agent} when per-agent diaries are enabled "
                                  "so WikiLink note names stay distinct (e.g. {date:%Y%m%d} {agent}.md)")
         return self
 
     def relative_path(self, day: date, *, agent: str | None = None) -> str:
         if self.per_agent:
             if agent is None:
-                raise ValueError("agent is required when vault.ai_dailies uses {agent}")
+                raise ValueError("agent is required when notes.ai_dailies uses {agent}")
             label = _validate_agent_label(agent)
             return f"{self.dir.format(date=day, agent=label)}/{self.filename.format(date=day, agent=label)}"
         return f"{self.dir.format(date=day)}/{self.filename.format(date=day)}"
+
+
+DEFAULT_WEEKLY_DIR = "ai-dreams/{isoyear}"
 
 
 class AiDreamsLocation(BaseModel):
     """Weekly note location, named by ISO year and week."""
 
     model_config = ConfigDict(extra="forbid")
-    dir: str = "ai-dreams/{isoyear}"
+    dir: str = DEFAULT_WEEKLY_DIR
     filename: str = "{isoyear}-W{isoweek:02d} AI.md"
     type: str = "aiDream"
     schema_version: str = Field(default="1.0.0", pattern=r"^\d+\.\d+\.\d+$")
+
+    @field_validator("dir")
+    @classmethod
+    def weekly_folder(cls, value: str) -> str:
+        return _folder(value)
 
     def relative_path(self, isoyear: int, isoweek: int) -> str:
         return f"{self.dir}/{self.filename}".format(isoyear=isoyear, isoweek=isoweek)
@@ -411,10 +459,10 @@ class AiDreamsLocation(BaseModel):
             for _, key, spec, conversion in Formatter().parse(value):
                 if key is not None and (key not in {"isoyear", "isoweek"} or conversion
                                         or spec not in {"", "d", "02d", "04d"}):
-                    raise ValueError("use ISO year/week fields in vault.ai_dreams")
+                    raise ValueError("use ISO year/week fields in notes.ai_dreams")
             name = value.format(isoyear=2026, isoweek=1)
-            if "\\" in name or name.startswith("/") or "{" in name or "}" in name:
-                raise ValueError("use a relative weekly note path with forward slashes")
+            if "{" in name or "}" in name:
+                raise ValueError("use ISO year/week fields in the weekly path")
             _date_template(name, folder=folder)
         keys = {k for _, k, _, _ in Formatter().parse(f"{self.dir}/{self.filename}")}
         if not {"isoyear", "isoweek"} <= keys:
@@ -428,10 +476,11 @@ class AiMemoriesLocation(BaseModel):
 
     @field_validator("dir")
     @classmethod
-    def relative_folder(cls, value: str) -> str:
-        if Path(value).anchor or any(c in value for c in "{}[]#^") or "." in value.split("/"):
-            raise ValueError("use a fixed relative memory folder")
-        return _date_template(value, folder=True)
+    def memory_folder(cls, value: str) -> str:
+        folder = _date_template(value, folder=True)
+        if any(c in folder for c in "{}[]#^"):
+            raise ValueError("use a fixed memory folder")
+        return folder
 
 
 class DreamsSettings(BaseModel):
@@ -463,15 +512,13 @@ class DreamsSettings(BaseModel):
         text = value.strip()
         parts = text.replace("\\", "/").split("/")
         if not text.isprintable() or not text or re.match(r"[A-Za-z]:|[/\\~]", text) or ".." in parts:
-            raise ValueError("hypothesis_target must be one line: a name or a path relative to the Vault")
+            raise ValueError("hypothesis_target must be one line: a name or a path relative to notes.root")
         return text
 
-    @field_validator("self_notes")
+    @field_validator("self_notes", "reference_files")
     @classmethod
-    def relative_globs(cls, patterns: list[str]) -> list[str]:
-        if any(not s or Path(s).anchor or ".." in Path(s).parts for s in patterns):
-            raise ValueError("self_notes must be glob patterns relative to the Vault")
-        return patterns
+    def note_globs(cls, patterns: list[str]) -> list[str]:
+        return [_expand(pattern) for pattern in patterns]
 
 
 class ReviewStatusSettings(BaseModel):
@@ -482,7 +529,7 @@ class ReviewStatusSettings(BaseModel):
     accepted: str = "accepted"
 
 
-class VaultSettings(BaseModel):
+class NotesSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     root: Path | None = None
@@ -502,16 +549,65 @@ class VaultSettings(BaseModel):
         if self.ai_memories:
             memory = Path(self.ai_memories.dir).as_posix().casefold()
             for key, folder in (
-                ("ai_dreams", (self.ai_dreams or AiDreamsLocation()).dir),
+                ("ai_dreams", self.ai_dreams.dir if self.ai_dreams else DEFAULT_WEEKLY_DIR),
                 ("ai_dailies", self.ai_dailies.dir),
                 ("dailies", self.dailies.dir),
             ):
-                if Path(folder).as_posix().casefold() == memory:
-                    raise ValueError(f"vault.ai_memories.dir overlaps vault.{key}.dir")
+                if folder and Path(folder).as_posix().casefold() == memory:
+                    raise ValueError(f"notes.ai_memories.dir overlaps notes.{key}.dir")
         return self
 
     @property
     def actions_root(self) -> Path | None:
-        if self.root is None or self.actions.dir is None:
-            return None
-        return self.root.joinpath(*self.actions.dir.split("/"))
+        return self.folder("actions") if self.actions.dir is not None else None
+
+    def check_root(self) -> None:
+        if self.root is not None and not self.root.is_dir():
+            raise PipelineError(f"Notes folder not found: {self.root} (notes.root)")
+
+    def path(self, name: str, field: str) -> Path:
+        path = Path(name)
+        if path.is_absolute():
+            return path
+        if self.root is None:
+            hint = " or set the dir to null if unused" if field in {"actions.dir", "dailies.dir"} else ""
+            raise PipelineError(f"notes.{field} is relative: set notes.root or use an absolute path{hint}")
+        return self.root / path
+
+    def key(self, path: Path) -> str:
+        """Keep the original spelling of existing ownership keys, even through junctions."""
+        if self.root:
+            if path.is_relative_to(self.root):
+                return path.relative_to(self.root).as_posix()
+            # An absolute spelling may use the physical drive behind a linked root.
+            root, resolved = self.root.resolve(), path.resolve()
+            if resolved.is_relative_to(root):
+                return resolved.relative_to(root).as_posix()
+        return path.as_posix()
+
+    def templates(self) -> dict[str, str | None]:
+        return {
+            "actions": self.actions.dir, "dailies": self.dailies.dir, "ai_dailies": self.ai_dailies.dir,
+            "ai_dreams": self.ai_dreams.dir if self.ai_dreams else DEFAULT_WEEKLY_DIR,
+            "ai_memories": self.ai_memories.dir if self.ai_memories else None,
+        }
+
+    def folder(self, kind: str) -> Path:
+        template = self.templates()[kind]
+        assert template is not None
+        prefix = fixed_folder(template)
+        folder = self.path(str(prefix), f"{kind}.dir")
+        if not prefix.is_absolute() and self.root and not folder.resolve().is_relative_to(self.root.resolve()):
+            raise PipelineError(f"notes.{kind}.dir leaves notes.root: {folder}")
+        return folder
+
+    def folders(self) -> dict[str, Path]:
+        """Skip unresolvable defaults until a command actually needs them."""
+        return {k: self.folder(k) for k, v in self.templates().items()
+                if v is not None and (self.root or Path(v).is_absolute())}
+
+    def absolute_dir(self, kind: str) -> bool:
+        return Path(self.templates()[kind] or "").is_absolute()
+
+    def globs(self, field: str) -> list[Path]:
+        return [self.path(pattern, f"dreams.{field}") for pattern in getattr(self.dreams, field)]

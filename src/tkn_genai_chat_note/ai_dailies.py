@@ -1,6 +1,6 @@
 """Build the AI's diary from source-cited extraction or stage 2a mechanical counts.
 
-The note goes to `vault.ai_dailies` only for a finished day. A new note is created; a note still
+The note goes to `notes.ai_dailies` only for a finished day. A new note is created; a note still
 exactly as this command last wrote it is rebuilt; a note the person changed is not rebuilt, and
 conversations it does not name yet are appended under `## 追加（<日時>）`. A note changed in the
 last 30 minutes is left for the next run, and the note is read again right before it is
@@ -34,6 +34,7 @@ from .action_links import (
     load_conversations,
     load_link_actions,
 )
+from .action_notes import ActionNote
 from .ai_daily_context import diary_context, dream_headings
 from .ai_daily_generation import COUNTS, DailyGeneration, DailyProfile, Extraction
 from .ai_daily_input import DailyContractError, _interactive, prepare_input, work_groups
@@ -55,15 +56,15 @@ from .generation_usage import usage_totals
 from .locks import exclusive_lock
 from .memory_changes import HEADING, MemoryHistory, memory_section
 from .memory_sources import protect_memory
+from .note_paths import check_outputs, preview_path, safe_target
 from .path_text import PathText
 from .process_settings import AGENT_DISPLAY_NAMES, CHAT_APPS
 from .runtime import InferenceConfig, PipelineError, atomic_write_bytes, atomic_write_json
-from .vault_actions import ActionNote
 
 PROCESSOR = "tkn-genai-chat-note"
 METRICS_SCHEMA_VERSION = "1.0.0"
 STATE_SCHEMA_VERSION = "1.0.0"
-REPORT_SCHEMA_VERSION = "1.0.0"
+REPORT_SCHEMA_VERSION = "2.0.0"
 QUIET_MINUTES = 30
 MAX_ITEMS = 30
 MAX_ACTIONS = 3
@@ -191,7 +192,7 @@ def _trouble_lines(items: list[DiaryItem], summary: dict[str, Any], *, actions: 
     ]
     rules = summary["actionRules"]
     if not actions:
-        pass  # vault.actions.dir: null
+        pass  # notes.actions.dir: null
     elif rules["startedWithWork"]:
         lines.append(f"- Actionの規則：この日に始まり作業（commit・ファイルの作成など）をした会話 "
                      f"{rules['startedWithWork']}件のうち、作業の前にActionを読んだ {rules['readActionBeforeWork']}件、"
@@ -223,7 +224,7 @@ class NoteIdentity:
 def render_note(config: AppConfig, day: date, items: list[DiaryItem], summary: dict[str, Any],
                 daily_stem: str | None, identity: NoteIdentity, extraction: Extraction | None = None,
                 *, agent: str | None = None, notice: str = "") -> str:
-    settings = config.vault.ai_dailies
+    settings = config.notes.ai_dailies
     actions = list(dict.fromkeys(name for item in items for name in item.actions()))
     apps = agent or "・".join(APP_NAMES[app] for app in APP_NAMES if any(item.app == app for item in items))
     title = _stem(settings.relative_path(day, agent=agent))
@@ -236,7 +237,7 @@ def render_note(config: AppConfig, day: date, items: list[DiaryItem], summary: d
         title = redact(title)
         limit = config.processes.ai_dailies.max_output_chars - 1
         body, description = diary_page(extraction, summary, daily_stem, limit,
-                                       actions=config.vault.actions.dir is not None)
+                                       actions=config.notes.actions.dir is not None)
     note_type = settings.type if PLAIN.fullmatch(settings.type) else _yaml(settings.type)
     lines = ["---", f"type: {note_type}", f"schemaVersion: {_yaml(settings.schema_version)}",
              f"title: {_yaml(title)}", f"description: {_yaml(description)}"]
@@ -256,7 +257,7 @@ def render_note(config: AppConfig, day: date, items: list[DiaryItem], summary: d
     if len(items) > MAX_ITEMS:
         done.append(f"- ほか {len(items) - MAX_ITEMS}件（数え上げのJSONにある）")
     bodies = {"今日やったこと": done, "うまくいかなかったこと": _trouble_lines(
-            items, summary, actions=config.vault.actions.dir is not None)}
+            items, summary, actions=config.notes.actions.dir is not None)}
     for section in SECTIONS:
         lines += [f"## {section}", ""]
         if bodies.get(section):
@@ -385,13 +386,9 @@ class NoteState:
 
 
 def _target(config: AppConfig, day: date, *, agent: str | None = None) -> tuple[Path, str]:
-    vault_root = config.vault.root
-    assert vault_root is not None
-    relative = config.vault.ai_dailies.relative_path(day, agent=agent)
-    path = vault_root.joinpath(*relative.split("/"))
-    if not path.resolve().is_relative_to(vault_root.resolve()):
-        raise PipelineError(f"vault.ai_dailies leaves vault.root: {path}")
-    return path, relative
+    name = config.notes.ai_dailies.relative_path(day, agent=agent)
+    path = safe_target(config, "ai_dailies", name)
+    return path, config.notes.key(path)
 
 
 def _ordered_apps(apps: list[str]) -> list[str]:
@@ -402,8 +399,8 @@ def _ordered_apps(apps: list[str]) -> list[str]:
 def _resolve_requested_agents(config: AppConfig, agents: list[str] | None) -> list[str] | None:
     if not agents:
         return None
-    if not config.vault.ai_dailies.per_agent:
-        raise PipelineError("--agent requires {agent} in vault.ai_dailies.dir or vault.ai_dailies.filename")
+    if not config.notes.ai_dailies.per_agent:
+        raise PipelineError("--agent requires {agent} in notes.ai_dailies.dir or notes.ai_dailies.filename")
     normalized = [value.strip().lower() for value in agents]
     unknown = [value for value in normalized if value not in CHAT_APPS]
     if unknown:
@@ -413,10 +410,11 @@ def _resolve_requested_agents(config: AppConfig, agents: list[str] | None) -> li
 
 
 def _daily_stem(config: AppConfig, day: date) -> str | None:
-    vault_root = config.vault.root
-    assert vault_root is not None
-    relative = config.vault.dailies.relative_path(day)
-    return _stem(relative) if vault_root.joinpath(*relative.split("/")).is_file() else None
+    if config.notes.dailies.dir is None:
+        return None
+    name = config.notes.dailies.relative_path(day)
+    path = config.notes.path(name, "dailies.dir")
+    return path.stem if path.is_file() else None
 
 
 def _dates(end: date | None, days: int, now: datetime, dry_run: bool) -> list[date]:
@@ -432,8 +430,6 @@ def _dates(end: date | None, days: int, now: datetime, dry_run: bool) -> list[da
 def build_ai_dailies(config: AppConfig, *, dry_run: bool, end: date | None = None, days: int = 1,
                   now: datetime | None = None, no_ai: bool = False, no_cache: bool = False,
                   agents: list[str] | None = None) -> dict[str, Any]:
-    if config.vault.root is None:
-        raise PipelineError("vault.root is not configured; ai-dailies build writes to vault.ai_dailies")
     if not 1 <= days <= 366:
         raise PipelineError("--days must be between 1 and 366")
     requested_agents = _resolve_requested_agents(config, agents)
@@ -446,37 +442,23 @@ def build_ai_dailies(config: AppConfig, *, dry_run: bool, end: date | None = Non
     cache = config.cache_root / "ai-dailies" if use_ai and settings.cache and not no_cache else None
     extra = (("the diary cache (cache_root/ai-dailies)", cache),) if cache else ()
     check_process_roots(config, paths, extra=extra)
-    if config.vault.ai_dailies.per_agent:
-        selected_apps = requested_agents or list(CHAT_APPS)
-        target_pairs = [_target(config, day, agent=APP_NAMES[app]) for day in dates for app in selected_apps]
-        other_apps = [app for app in CHAT_APPS if app not in selected_apps]
-        vault_root = config.vault.root
-        assert vault_root is not None
-        other_resolved = {
-            str(
-                vault_root.joinpath(
-                    *config.vault.ai_dailies.relative_path(day, agent=APP_NAMES[app]).split("/")
-                ).resolve()
-            ).casefold()
-            for day in dates
-            for app in other_apps
-        }
-    else:
-        target_pairs = [_target(config, day) for day in dates]
-        other_resolved = set()
+    check_outputs(config, paths, dates, "ai_dailies")
+    if config.notes.dailies.dir is not None:
+        config.notes.folder("dailies")
+    if use_ai and config.notes.ai_memories:
+        config.notes.folder("ai_memories")
+    for day in dates:
+        if config.notes.ai_dailies.per_agent:
+            for app in requested_agents or CHAT_APPS:
+                _target(config, day, agent=APP_NAMES[app])
+        else:
+            _target(config, day)
     state_root = config.processes.state_root / "ai-dailies"
     for source in config.memory_sources.values():
         # An existing child of a work root can itself be a junction. Resolve the actual
         # destinations as well, before creating the lock or scanning conversations.
         data = config.processes.data_root / "ai-dailies"
-        protect_memory(source, [state_root, data / "memory", data / "metrics",
-                                *(target for target, _ in target_pairs)], paths)
-    relative_targets = [relative.casefold() for _, relative in target_pairs]
-    resolved_targets = [str(target_path.resolve()).casefold() for target_path, _ in target_pairs]
-    if (len(set(relative_targets)) != len(relative_targets)
-            or len(set(resolved_targets)) != len(resolved_targets)
-            or set(resolved_targets).intersection(other_resolved)):
-        raise PipelineError("vault.ai_dailies names the same note path for two dates or agents")
+        protect_memory(source, [state_root, data / "memory", data / "metrics"], paths)
     with ExitStack() as resources:
         lock = exclusive_lock(state_root / ".lock", f"another ai-dailies build is running: {state_root}",
                               create_parent=True)
@@ -500,7 +482,7 @@ def _build(config: AppConfig, dates: list[date], now: datetime, paths: PathText,
     selected = [c for c in loaded.conversations.values() if wanted.intersection(activity_dates(c, context))]
     window_start = datetime.combine(dates[0], datetime.min.time(), now.tzinfo)
     # Past dates: clue D takes the Actions as they were on the conversation's dates, not as they are now.
-    links = link_conversations(actions, index, selected, window_start, paths, context.vault_root,
+    links = link_conversations(actions, index, selected, window_start, paths, context.excluded,
                                dates_of=lambda conversation: activity_dates(conversation, context))
     run_id = now.strftime("%Y%m%dT%H%M%S%z") + "-" + uuid4().hex[:6]
     state_root = config.processes.state_root / "ai-dailies"
@@ -554,7 +536,7 @@ def _build(config: AppConfig, dates: list[date], now: datetime, paths: PathText,
         return runners[name]
 
     records: list[dict[str, Any]] = []
-    per_agent = config.vault.ai_dailies.per_agent
+    per_agent = config.notes.ai_dailies.per_agent
     if per_agent:
         if requested_agents is not None:
             active_apps: list[str | None] = list(requested_agents)
@@ -620,11 +602,11 @@ def _build(config: AppConfig, dates: list[date], now: datetime, paths: PathText,
                 if agent_incomplete:
                     empty.update(note="deferred", reason=f"inputs incomplete: {agent_incomplete}")
                     if path.is_file():
-                        empty.update(notePath=str(path), vaultPath=relative)
+                        empty.update(notePath=str(path), noteKey=relative)
                 elif relative in note_state.notes and path.is_file():
                     # An earlier version wrote a note for conversations that no longer count; notes are
                     # never deleted, so the person decides.
-                    empty.update(note="stale", notePath=str(path), vaultPath=relative,
+                    empty.update(note="stale", notePath=str(path), noteKey=relative,
                                  reason="no conversation with AI work counts for this date any more; "
                                         "the note written earlier is left as it is")
                 results.append(empty)
@@ -657,7 +639,7 @@ def _build(config: AppConfig, dates: list[date], now: datetime, paths: PathText,
         "schemaVersion": REPORT_SCHEMA_VERSION, "runId": run_id, "dryRun": dry_run,
         "dates": [day.isoformat() for day in dates], "complete": complete,
         "generativeAiUsed": bool(stats["modelCalls"] or stats["cacheHits"]), **stats, "usage": usage_totals(records),
-        "vaultWritten": not dry_run and any(
+        "notesWritten": not dry_run and any(
             item["note"] in {"created", "rebuilt", "appended"} for item in results),
         "notes": counts, "days": results, "sources": loaded.sources, "skippedSources": loaded.skipped,
         "warnings": warnings,
@@ -763,7 +745,7 @@ def _build_day(config: AppConfig, day: date, items: list[DiaryItem], now: dateti
         key = (scope, tuple(i.conversation.key for i in selected))
         if key not in extractions:
             linked = {link["action"] for i in selected for link in (i.row or {}).get("links", [])}
-            reference = diary_context(previous, dream_headings(config.vault, day),
+            reference = diary_context(previous, dream_headings(config.notes, day),
                                       [a for a in actions if a.relative_path in linked], settings.max_context_chars,
                                       as_of=day)
             counts = totals([{"day": i.day, "start": i.start} for i in selected])
@@ -815,7 +797,13 @@ def _build_day(config: AppConfig, day: date, items: list[DiaryItem], now: dateti
         return lines
 
     def plan() -> NotePlan:
-        return plan_note(path, day.isoformat(), note_state.notes.get(relative), render, items, now,
+        record = note_state.notes.get(relative)
+        if not record and path.is_file():
+            existing = path.read_bytes()
+            note_id = _frontmatter_value(existing.decode("utf-8-sig", errors="replace"), "noteId")
+            if note_id and any(r.get("noteId") == note_id for r in note_state.notes.values()):
+                return NotePlan("kept", None, existing, reason="this diary belongs to another note key")
+        return plan_note(path, day.isoformat(), record, render, items, now,
                          incomplete=incomplete, additions=additions if generation else None)
 
     candidates = {eid for i in items for eid in i.day["correctionCandidates"]}
@@ -833,11 +821,12 @@ def _build_day(config: AppConfig, day: date, items: list[DiaryItem], now: dateti
             if (candidates - checked) or (stale_sessions - evaluated):
                 extract(items, "day")
         if not dry_run:
+            safe_target(config, "ai_dailies", str(path))
             planned = _write(path, planned, plan)
     except DailyContractError as exc:
         planned = NotePlan("error", None, _read(path), reason=str(exc))
     result: dict[str, Any] = {"date": day.isoformat(), "conversations": len(items), "notePath": str(path),
-                              "vaultPath": relative, "withoutAiWork": len(idle or [])}
+                              "noteKey": relative, "withoutAiWork": len(idle or [])}
     if agent_app is not None and agent_name is not None:
         result.update(app=agent_app, agent=agent_name)
     metrics_value: dict[str, Any] = {
@@ -863,7 +852,7 @@ def _build_day(config: AppConfig, day: date, items: list[DiaryItem], now: dateti
         summary["uncheckedCorrectionCandidates"] = len(candidates - checks.keys())
     if dry_run:
         if planned.content is not None:
-            preview = run_root.joinpath("notes", *relative.split("/"))
+            preview = preview_path(run_root, relative)
             atomic_write_bytes(preview, planned.content)
             result["previewPath"] = str(preview)
         metrics = run_root / "metrics" / metrics_filename

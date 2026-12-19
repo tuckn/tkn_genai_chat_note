@@ -29,8 +29,8 @@
 
 設定でほかの利用者・環境でも使えるようにしていますが、次を前提にします。
 
-- 作業ノートの `Log`（2026-11-13より前のActionでは `Notes`）に、日付（日付の見出しか行の先頭）・種類・主体・根拠付きの記録の行を残す運用。この運用をしない場合、Actionの照合の価値は小さくなります。作業ノートそのものがなければ、`vault.actions.dir: null` と書きます。日記・週報・記憶は、Actionとの対応づけなしで作れます（[2.1節](#21-設定)）。
-- 「Vault」は、Markdownのノートを置くフォルダのことです。Obsidianのアプリは要りません。場所は設定の `vault.root` だけで決まり、自動では探しません。
+- 作業ノートの `Log`（2026-11-13より前のActionでは `Notes`）に、日付（日付の見出しか行の先頭）・種類・主体・根拠付きの記録の行を残す運用。この運用をしない場合、Actionの照合の価値は小さくなります。作業ノートそのものがなければ、`notes.actions.dir: null` と書きます。日記・週報・記憶は、Actionとの対応づけなしで作れます（[2.1節](#21-設定)）。
+- Markdownのノートを置くフォルダは種類ごとに指定できます。Obsidianのアプリは要りません。
 - ノート間のリンクはObsidianのWikiLink形式です。
 - 既定ではアプリの保存場所（`~/.codex`・`~/.claude`）を読むので、`tkn-genai-chat-archiver` は要りません。アプリが消した古い会話まで読むには、archiverを使い、読む場所を `auto` にします（[3.1節](#31-会話とactionを対応づける試行)）。
 - CodexとClaude Codeのログの内部形式に依存します。形式はアプリの版によって変わることがあります。
@@ -60,13 +60,13 @@
 
 | 作るもの | コマンド | 主な材料 | 書く場所 |
 | --- | --- | --- | --- |
-| 日記（AIの日記） | `ai-dailies build` | 前日の会話 | `vault.ai_dailies` |
-| 週報（週の振り返り、週のノート） | `ai-dreams build` | 終わった週の日記 | `vault.ai_dreams` |
-| 記憶（Memory） | `ai-dreams build`（週報と同じ実行） | 週報の気づき、各アプリのMemoryの変更 | `vault.ai_memories`（設定したときだけ） |
+| 日記（AIの日記） | `ai-dailies build` | 前日の会話 | `notes.ai_dailies` |
+| 週報（週の振り返り、週のノート） | `ai-dreams build` | 終わった週の日記 | `notes.ai_dreams` |
+| 記憶（Memory） | `ai-dreams build`（週報と同じ実行） | 週報の気づき、各アプリのMemoryの変更 | `notes.ai_memories`（設定したときだけ） |
 
-ここでいう「記憶」は、このCLIがVaultに1件1ファイルで置くノートです。Claude CodeやCodexが自分で持つMemoryは「各アプリのMemory」と書き、このCLIは読むだけです。
+ここでいう「記憶」は、このCLIが1件1ファイルで置くノートです。Claude CodeやCodexが自分で持つMemoryは「各アプリのMemory」と書き、このCLIは読むだけです。
 
-図は、生成AIを使う本番の実行を表します。`--dry-run` ではVaultに書かず、プレビューを `processes.state_root` に書きます。
+図は、生成AIを使う本番の実行を表します。`--dry-run` ではノートを変更せず、プレビューを `processes.state_root` に書きます。
 
 #### 日記
 
@@ -76,15 +76,17 @@ sequenceDiagram
     participant CLI as ai-dailies build
     participant Log as 会話ログ<br/>（アプリの保存場所・アーカイブ）
     participant Mem as 各アプリのMemory
-    participant Vault
+    participant Tasks as Action
+    participant Diary as AIの日記
+    participant Index as 記憶の索引
     participant AI as 生成AI
     participant Data as data_root<br/>state_root
 
     opt memory_sources を設定したとき
         CLI->>Mem: ファイルの今の状態を読む
     end
-    opt vault.actions.dir が null でないとき
-        CLI->>Vault: Actionを読む
+    opt notes.actions.dir が null でないとき
+        CLI->>Tasks: Actionを読む
     end
     CLI->>Log: 対象日の会話を読む
     Note over CLI: 会話の要点を作り、Actionと対応づける
@@ -97,8 +99,11 @@ sequenceDiagram
             Note over CLI: 日記を作らずに次へ進む
         else 会話がある
             Note over CLI: 検索の繰り返し・読み込みの失敗などを数える
-            CLI->>Vault: 既存の日記、前日の持ち越し、記憶の索引を読む
-            CLI->>AI: 会話、数え上げ、参考情報を渡す
+            CLI->>Diary: 既存の日記と前日分を読む
+            opt 記憶の索引があるとき
+                CLI->>Index: 候補と傾向の題を読む
+            end
+            CLI->>AI: 当日の会話と数え上げに、参考情報を添える
             AI-->>CLI: 5節の項目と根拠
             Note over CLI: 根拠と引用を元の会話と照合する
             opt 照合に通らない
@@ -108,15 +113,16 @@ sequenceDiagram
             alt 直しても通らない
                 CLI->>Data: 理由をreport.jsonに残す（日記は書かない）
             else 新しい日記、またはCLIが書いたまま
-                CLI->>Vault: 日記を作る・作り直す
+                CLI->>Diary: 日記を作る・作り直す
             else 本人が変えた日記
-                CLI->>Vault: 載っていない会話だけを末尾に足す
+                CLI->>Diary: 載っていない会話だけを末尾に足す
             end
             CLI->>Data: 数え上げを残す（日記を書いたときは、その内容のハッシュも）
         end
     end
 ```
 
+- 日記の主な材料は当日の会話です。前日の日記の持ち越しと未解決のつまずき、対応するAction、記憶の索引から取った題は、合わせて最大3,000文字の参考情報です。各アプリのMemoryやその変更記録は、日記を書く生成AIには渡しません。
 - 生成AIが書くのは「今日やったこと」「うまくいったこと」「うまくいかなかったこと」「本人から学んだこと」「持ち越し」の5節です。「記憶に残したこと」は、変更記録からCLIが書きます。
 - 同じ入力の応答がキャッシュにあれば、生成AIを呼びません。キャッシュの応答も、使う前に照合します。
 - 本人が消した・移した日記は、書き直しません。読めない会話があるときや、本人が変えてから30分以内のときは、既存の日記に触らず次の実行に回します。
@@ -129,17 +135,27 @@ sequenceDiagram
 sequenceDiagram
     autonumber
     participant CLI as ai-dreams build
-    participant Vault
+    participant Tasks as Action
+    participant Diary as AIの日記
+    participant Weekly as 週報
+    participant Store as 記憶と索引
     participant Data as data_root
     participant AI as 生成AI
     participant Log as 会話ログ
 
-    CLI->>Vault: 対象の週の日記と、既存の週報を読む
+    opt Actionを使うとき
+        CLI->>Tasks: 対応づけに使うActionを読む
+    end
+    CLI->>Diary: 対象の週の日記を読む
+    CLI->>Weekly: 既存の週報を読む
     alt 日記がない、または本人が週報を変えた・消した
         Note over CLI: 週報を書かずに終える
     else 週報を作る・作り直す
         CLI->>Data: 今週と前週の数え上げ、前週の記録を読む
-        CLI->>AI: 日記、数え上げ、前週の仮説を渡す
+        opt 記憶を使うとき
+            CLI->>Store: 既存の記憶と本人の採否を読む
+        end
+        CLI->>AI: 日記、数え上げ、前週からの引き継ぎを渡す
         AI-->>CLI: つまずきの原因、本人についての推測、気づき、確かめたい会話
         Note over CLI: 根拠を日記と照合する
         opt 確かめたい会話がある
@@ -147,14 +163,17 @@ sequenceDiagram
             CLI->>AI: 原文の抜粋を足して渡す
             AI-->>CLI: 確かめ直した結果
         end
-        opt vault.ai_memories を設定したとき
+        opt notes.ai_memories を設定したとき
             Note over CLI: 記憶を整理する（次の図）
         end
-        CLI->>Vault: 日記・週報・記憶が途中で変わっていないか確かめる
+        Note over CLI,Store: 日記・週報・記憶が途中で変わっていないか確かめる
         alt 変わっていた
             Note over CLI: 何も書かず、次の実行に回す
         else 変わっていない
-            CLI->>Vault: 記憶と索引、週報の順に書く
+            opt 記憶を使うとき
+                CLI->>Store: 記憶と索引を書く
+            end
+            CLI->>Weekly: 週報を書く
             CLI->>Data: 週の記録を残す（翌週の材料）
         end
     end
@@ -175,7 +194,8 @@ sequenceDiagram
     actor User as 本人（会話の中で）
     participant CLI as ai-dreams build
     participant Data as data_root
-    participant Ref as 正本<br/>（指示書・Skill・本人のノート・Action）
+    participant Tasks as Action
+    participant Ref as 指示書・Skill・本人のノート
     participant Mem as 各アプリのMemory
     participant AI as 生成AI
     participant Store as 記憶のフォルダ
@@ -184,6 +204,9 @@ sequenceDiagram
     opt memory_sources を設定したとき
         CLI->>Data: 1週間分の変更記録を読む
         CLI->>Mem: 変わったMemoryの今の本文を読む
+    end
+    opt Actionを使うとき
+        CLI->>Tasks: 目標と作業の記録を参照する
     end
     CLI->>Ref: 見出しと本文を読む
     opt 呼び出しの回数に余裕があるとき
@@ -235,7 +258,7 @@ tkn-genai-chat-note config init
 設定ファイルは `~/.tkn/genai_chat_note/config.yaml` です。優先順位は、既定値 → ユーザー設定 → 作業ディレクトリの `.tkn/genai_chat_note/config.yaml` → `--config` → CLIオプションです。前の場所の `./.tkn/config.yaml` は読みません。ホームフォルダで実行すると、作業フォルダの設定はユーザー設定と同じファイルになるため、ユーザー設定として1回だけ読みます。`config init` は編集済みのファイルを守り、`--force` を付けたときだけバックアップして置き換えます。
 
 ```yaml
-schema_version: "12.5.0"
+schema_version: "13.0.0"
 sources:
   my-pc:
     enabled: true
@@ -260,11 +283,11 @@ model_timeout_seconds: 1800
 
 source IDと、使っているRaw・data・stateの保存先は変えないでください。保存先を省略すると `~/.tkn/genai_chat_note/<kind>/codex/<source_id>` を使います。ほかの項目は[設定例](src/tkn_genai_chat_note/resources/config.example.yaml)を参照してください。
 
-`actions link` と `ai-dailies build` には、会話を読む場所（`chat_sources`）とVaultの約束を設定します。Vaultのフォルダ名・ファイル名・Frontmatterの項目名・status・見出し・記録の行の形は、すべて設定で変えられます。
+会話を読む場所は `chat_sources` に、ノートのフォルダ、ファイル名、Frontmatterの項目名、status、見出し、記録の行の形は `notes` に書きます。
 
-- Vaultの場所は `vault.root` に書いたフォルダです。既定値はなく、書かなければ `ai-dailies build` と `ai-dreams build` は止まります。
-- Action（作業ノート）は、`vault.root` からの相対フォルダ `vault.actions.dir`（既定 `actions`）の下にあり、Frontmatterに `status` のあるMarkdownです。下のフォルダも読みます。書き込みません。
-- Actionを使わないVaultでは、`vault.actions.dir: null` と書きます。日記・週のノートには、Actionへのリンクと、Actionの事前読込・記録の数え上げが載りません。`actions link` は使えません。`null` でないのにフォルダがないときは、書き間違いでリンクが黙って消えないように、`ai-dailies build` と `actions link` が止まります。
+- 各 `dir` には絶対パスか、ノートの基準フォルダ `notes.root` からの相対パスを指定します。使う場所をすべて絶対パスで書くなら、`notes.root` は省けます。指定した基準フォルダはあらかじめ作っておきます。
+- Action（作業ノート）は `notes.actions.dir`（既定 `actions`）以下にある、Frontmatterに `status` のあるMarkdownです。このCLIはActionを読み取るだけです。
+- Actionを使わないときは、`notes.actions.dir: null` と書きます。日記・週のノートには、Actionへのリンクと、Actionの事前読込・記録の数え上げが載りません。`actions link` は使えません。`null` でないのにフォルダがないときは、書き間違いでリンクが黙って消えないように、Actionを読むコマンドが止まります。
 
 ```yaml
 chat_sources:
@@ -283,8 +306,8 @@ digests:
 utc_offset_minutes: 540
 path_aliases:
   - ["D:/path/to/work", "C:/path/to/work"]  # 同じ場所を指す別の書き方。先頭が正
-vault:
-  root: C:/path/to/vault
+notes:
+  root: C:/path/to/notes
   actions:
     dir: actions                # Actionを使わないなら null
     frontmatter:
@@ -298,7 +321,29 @@ vault:
     filename: "{date:%Y%m%d} AI.md"
 ```
 
-`dir`・`filename` には `{date:<strftimeの形>}` だけを書けます。どちらも `vault.root` からの相対の場所で、日付ごとに別のノートになる形（年・月・日を含む）にします。`processes.state_root` と会話の要点のcacheは、`processes.data_root` と重ねられません（`--dry-run` で `data_root` に書かないため）。
+次の例では、Actionと本人のDaily、AIの日記、週報、記憶を別々の場所に置きます。上の例の `notes` 節を置き換えて使います。
+
+```yaml
+notes:
+  actions:
+    dir: D:/path/to/actions
+  dailies:
+    dir: "C:/path/to/dailies/{date:%Y}"
+  ai_dailies:
+    dir: "E:/path/to/journal/{date:%Y}"
+  ai_dreams:
+    dir: "//server/share/reports/{isoyear}"
+  ai_memories:
+    dir: D:/path/to/memories
+```
+
+- 本人のDailyにリンクしない場合は `notes.dailies.dir: null` と書きます。日記とActionをObsidianで別々の保管庫として開いている場合、`[[ファイル名]]` では相手のノートを開けません。
+- `dir` にはホームを表す `~` や環境変数も使えます。出力先を絶対パスで指定する場合、最初の書式を含むフォルダより前の固定部分（例では `E:/path/to/journal`）の親まで作っておきます。ドライブや共有の直下を固定部分にはできません。
+- Dailyと日記の `dir` と `filename` は、`{date:<strftimeの形>}` を使って日ごとに別のファイルになるようにします。日記では `{agent}` も使えます。週報では `{isoyear}` と `{isoweek:02d}` を使います。
+- `notes.root` の外（省略時を含む）ではファイル名だけでリンクするため、`ai-dreams build` を使う場合は、日記の `filename` に日付が決まる書式（例 `{date:%Y%m%d}`）、週報の `filename` に `{isoyear}` と `{isoweek}`（例 `{isoyear}-W{isoweek:02d}`）を入れます。
+- 日記と週報はファイル名が異なれば同じフォルダに置けます。別のノートのファイルやフォルダと同じパスには書き込めません。
+- 記憶のフォルダ直下の Markdown はすべて記憶として読むため、日記・週報・本人の Daily はその直下に置けません。
+- 日記・週報・記憶は Action、会話、各アプリの Memory、作業用フォルダの中に書き込めません。`processes.state_root` と会話の要点のcacheは、`processes.data_root` と重ねられません（`--dry-run` で `data_root` に書かないため）。
 
 ```shell
 tkn-genai-chat-note config list
@@ -341,7 +386,7 @@ tkn-genai-chat-note actions link --dry-run
 tkn-genai-chat-note actions link --dry-run --days 14 --as-of 2026-11-05
 ```
 
-設定の `chat_sources` の場所から直近の会話を読み、Vaultの作業ノート（`vault.actions`）と対応づけて、結果を `processes.state_root/actions-link/<実行ID>/` に書きます（`report.md`・`report.json`・`links.jsonl`）。Vaultには何も書かず、生成AIも使いません。この版では `--dry-run` が必須です。
+設定の `chat_sources` の場所から直近の会話を読み、作業ノート（`notes.actions`）と対応づけて、結果を `processes.state_root/actions-link/<実行ID>/` に書きます（`report.md`・`report.json`・`links.jsonl`）。ノートは変更せず、生成AIも使いません。この版では `--dry-run` が必須です。
 
 読む場所は、アプリと取得元ごとに `mode` で選びます。どの場所も読み取り専用で、何も書きません。
 
@@ -353,7 +398,7 @@ tkn-genai-chat-note actions link --dry-run --days 14 --as-of 2026-11-05
 
 - アーカイブは、所有マーカーの `profile`・`sourceId` が設定の `app`・`source_id` と一致するときだけ読みます。確定したmanifestだけを読み、相対パスごとの最新の版を使い、保存ファイルと展開後の内容のSHA-256を照合します。
 - `auto` で一方の場所が読めないときは、もう一方だけを読み、レポートに示します。バックアップ（`archive`）を開けなかったときは、最後の結果の `warnings` と標準エラーの警告で、取得元の名前・理由・確かめる設定項目を知らせます（`--quiet` では `warnings` だけ）。この警告だけでは終了コードは変わりません（読めなかったために日記やMemoryの変更記録を次の実行に回したときは、これまでどおり2）。AIの日記では、そのとき新しく作るノートの冒頭にも1行の警告（`> [!warning] 会話のバックアップを開けませんでした…`）を載せます（エージェント別の日記では、そのエージェントの分だけ。既にあるノートには足さず、バックアップを開けるようになってから作り直すと消えます）。週の振り返りは、会話のファイルを読んだときだけ確かめます。`app`・`archive` で場所が読めない取得元は飛ばします。
-- `processes.data_root`・`processes.state_root` と会話の要点のcacheは、Vaultと、`chat_sources` に書いたすべての場所（modeで読まない場所や、無効にした取得元の場所も含む）と重ねられません。
+- `processes.data_root`・`processes.state_root` と会話の要点のcacheは、ノートの基準フォルダや各ノートのフォルダ、`chat_sources` に書いたすべての場所（modeで読まない場所や、無効にした取得元の場所も含む）と重ねられません。
 
 使う手がかりは次の4つです。
 
@@ -368,7 +413,7 @@ tkn-genai-chat-note actions link --dry-run --days 14 --as-of 2026-11-05
 - Dが複数のActionに一致した会話は「曖昧」とし、段階1で生成AIに選ばせます。
 - どれにも対応しない会話で、作業フォルダの名前が終了したActionの `repositories`（なければtitle。titleで比べるのは `_` か `-` を含む名前だけ）に一致したものは「続き」とします。段階1では、そのActionを再開せず、新しいActionの候補にします。
 - A(実行)だけの手がかりは、レポートに「弱い」と示します。
-- 会話ごとに「会話の要点」（本人の発言、各ターンの最後の回答、ツール実行、開いたVaultのノート、commitなどの事実）をJSONで作り、作り直せるcacheとして `<cache_root>/digests/` に置きます。会話の内容のSHA-256・設定・このCLIの版が変わったら作り直します。消してもかまいません。`digests.cache: false` なら保存せず、毎回作ります。
+- 会話ごとに「会話の要点」（本人の発言、各ターンの最後の回答、ツール実行、開いたノート、commitなどの事実）をJSONで作り、作り直せるcacheとして `<cache_root>/digests/` に置きます。会話の内容のSHA-256・設定・このCLIの版が変わったら作り直します。消してもかまいません。`digests.cache: false` なら保存せず、毎回作ります。
 - 本人の発言の判定：Claude Codeは `turnOrigin` が `human` 以外の発言（別のセッションからの依頼など）、sidechain、引数のないスラッシュコマンド、アプリが書いた行を除きます。`turnOrigin` のない古い記録は確度を1段下げて含めます。Codexは、アプリが足すブロック（`<external_…>`・`<user_action>` など）だけの発言を除きます。貼り付け（`<pasted_content>`）は本人の発言に含めます。
 - 根拠ID：`<アプリ>/<source_id>/<セッションID>@<展開した後の内容のSHA-256の先頭12桁>#L<行>`。Codexが `.jsonl` を `.jsonl.zst` に圧縮しても、アプリの保存場所から読んでもアーカイブから読んでも、同じ内容なら同じIDです。`app` だけで読む場合、アプリが後で会話を消したり書き足したりすると、古いIDの内容は確かめられなくなります。後から確かめたいなら `auto` にします。
 
@@ -382,11 +427,11 @@ tkn-genai-chat-note ai-dailies build
 tkn-genai-chat-note ai-dailies build --date 2026-11-06 --days 7
 ```
 
-`chat_sources` の会話から、生成AIの作業をAIの側から記録する日記（AIの日記）を、現地の日付ごと（`vault.ai_dailies` の `dir` や `filename` に `{agent}` を含めた場合は日付×生成AIエージェントごと。例：`{date:%Y%m%d} {agent}.md`）に `vault.ai_dailies` へ作ります。既定は前日の1日分です。`--date` は最後の日、`--days` はそこから遡る日数、`--agent` はエージェント別モードで対象を絞る指定です。主な読み手はAI（次の作業をするAIと、週の振り返り）で、本人のDailyとは分けます。
+`chat_sources` の会話から、生成AIの作業をAIの側から記録する日記（AIの日記）を、現地の日付ごと（`notes.ai_dailies` の `dir` や `filename` に `{agent}` を含めた場合は日付×生成AIエージェントごと。例：`{date:%Y%m%d} {agent}.md`）に `notes.ai_dailies` へ作ります。既定は前日の1日分です。`--date` は最後の日、`--days` はそこから遡る日数、`--agent` はエージェント別モードで対象を絞る指定です。主な読み手はAI（次の作業をするAIと、週の振り返り）で、本人のDailyとは分けます。
 
 既定では、設定した生成AIに当日の会話を渡し、作業中のつまずき、訂正・拒否、本人の判断基準、持ち越しを抽出します。レビューなどのサブ呼び出しは、作業フォルダ・対応Action・時間帯から親作業にまとめます。生成AIが書く本文は固定5節・2,000文字以内です。各項目には当日会話の根拠を付け、本人の引用は元の発言と照合します。
 
-`--days` は古い日から進み、前日分の持ち越しと未解決のつまずきを翌日の参考にします（エージェント別モードではエージェントごとに独立して連鎖します）。`vault.ai_memories.dir` を設定すると、記憶の索引から、対象日より前に締まった週までの候補・傾向の題も使います。対応Actionを含め、参考情報は合計3,000文字までです。
+`--days` は古い日から進み、前日分の持ち越しと未解決のつまずきを翌日の参考にします（エージェント別モードではエージェントごとに独立して連鎖します）。`notes.ai_memories.dir` を設定すると、記憶の索引から、対象日より前に締まった週までの候補・傾向の題も使います。対応Actionを含め、参考情報は合計3,000文字までです。
 
 接続先はエージェント別設定 `processes.ai_dailies.agent_profiles.<agent>`、未設定時は `processes.ai_dailies.genai_profile`、省略時は `generation.genai_profile` です。`--profile`・`--model`・`--reasoning-effort` でその実行だけ変更できます（`--profile` は `agent_profiles` より優先します）。`--dry-run` も同じモデルを呼び出します。`--no-cache` は日記の生成キャッシュを無効にします。
 
@@ -394,11 +439,11 @@ tkn-genai-chat-note ai-dailies build --date 2026-11-06 --days 7
 
 - 今日やったこと：その日の会話ごとに、時刻・アプリ・タイトル・作業フォルダ・本人の発言の数・対応づいたAction（[3.1節](#31-会話とactionを対応づける試行)の手がかりA〜D）・根拠（`<アプリ名> <セッションID>`）。手がかりDと「続き」は、その会話の日付の時点のActionから選びます。その会話より後に作られ、着手もされていない（`created` と `started` の早い方が会話の日より後の）Actionは選ばず、今は終了していても、`completed` が会話の日以後のActionは、その日は進行中だったとして選びます（`actions link` は今の状態で選びます）。
 - うまくいかなかったこと：数え上げ。読む・探す・一覧の回数、読み込みの失敗（種類ごと）、同じ検索の繰り返し、3回以上読んだファイル、広すぎる走査（深さを限らない一覧・検索、とても大きな結果）、本人の拒否、本人の訂正らしい発言（語句で拾った候補）、Actionの規則（その日に始まり作業をした会話のうち、作業の前にActionを読んだ数と、ActionのLog・Notesにその会話を根拠にした行がある数）、数の多い会話（3件まで）。
-- その日の本人のDaily（`vault.dailies`）があれば、リンクします。本人のDailyには書き込みません。
+- その日の本人のDaily（`notes.dailies`）があれば、リンクします。本人のDailyには書き込みません。
 
 #### 記憶に残したこと
 
-各AIの記憶の変更を日記に載せるには、設定の直下に次のように書きます（設定の版は `12.5.0`。12.0〜12.4の設定も読めます）。既定の `memory_sources: {}` では記憶を読みません。
+各AIの記憶の変更を日記に載せるには、設定の直下に次のように書きます（設定の版は `13.0.0`）。既定の `memory_sources: {}` では記憶を読みません。
 
 ```yaml
 memory_sources:
@@ -433,7 +478,7 @@ memory_sources:
 - その日にメッセージがなく、ツールの実行（サブエージェントを含む）だけがあった会話も、その日の会話に数えます。反対に、その日にスラッシュコマンド（`/model`・`/model opus` など）やアプリが書いた行しかなく、本人の依頼もAIの発言・ツールの実行もない会話は、その日の日記にも数え上げにも入れません（数え上げの `withoutAiWork` に会話のIDだけを残します）。時刻のない依頼・発言・ツールの実行がある会話は除きません。除いた結果、会話がなくなった日の既存の日記は消さず、`stale` と報告します。サブエージェントの親の会話のファイルが古くても、親を読みます。
 - 同時に1つしか動きません（`processes.state_root/ai-dailies/.lock`）。
 - 数え上げは `processes.data_root/ai-dailies/metrics/<西暦>/<日付>.json` に残します（週の振り返りの入力にします）。各ノートを最後に書いた内容は `processes.state_root/ai-dailies/notes.json` に記録し、作り直すか足すかの判断に使います。
-- `--dry-run` は、Vaultと `processes.data_root` に書かず、下書き（Vaultと同じ相対の場所）と数え上げを `processes.state_root/ai-dailies/<実行ID>/` にだけ書きます。
+- `--dry-run` は、ノートと `processes.data_root` に書かず、下書きと数え上げを `processes.state_root/ai-dailies/<実行ID>/` にだけ書きます。
 - 生成の入力、応答、復元した根拠IDと検証結果は `processes.state_root/ai-dailies/<実行ID>/<日付>/`、呼び出しごとの利用量は `ai-dailies/usage/<実行ID>/` に記録します。日記の生成キャッシュは `<cache_root>/ai-dailies/` です。修復を1回試みても契約を満たせない日は終了コード2となり、理由を `report.json` で確認できます。
 - Claude Codeの会話をforkや再開すると、前の会話の記録が新しい会話のファイルに写ります。写された記録（前の会話のセッションIDを持つ行）は、前の会話の分として数え、新しい会話には数えません（`actions link` も同じです）。
 - タイトルなどに含まれるAPIキーやトークンらしい文字列は伏せます。
@@ -501,11 +546,11 @@ tkn-genai-chat-note ai-dreams build
 
 週を省略すると、設定のタイムゾーンで直近の終了済みISO週が対象です。複数週は古い順に処理します。各エージェントの日記と統合版をまとめ、前週の仮説を当週の日記で検証して、週ごとに1枚のノートを書きます。日記がない週はスキップします。
 
-週のノートには「繰り返したつまずきとその原因」「本人について分かったこと（推測）」「記憶に置いたこと」を残します。既定では週のノートだけを作り、最後の節に短い気づきを書きます。次の設定例は、記憶と索引、各アプリのMemoryの棚卸しも有効にします。既存の設定の各節に項目を足してください。
+週のノートには「繰り返したつまずきとその原因」「本人について分かったこと（推測）」「記憶に置いたこと」を残します。既定では週のノートだけを作り、最後の節に短い気づきを書きます。次の設定例は、記憶と索引、各アプリのMemoryの棚卸しも有効にします。既存の設定の各節に項目を足してください。`notes.root` を省く場合は、`ai_memories.dir` と `self_notes` にも絶対パスを使います。
 
 ```yaml
-schema_version: "12.5.0"
-vault:
+schema_version: "13.0.0"
+notes:
   ai_memories: {dir: ai-memories}
   dreams:
     self_notes: ["profile/**/*.md"]
@@ -523,15 +568,15 @@ processes:
     zero_adoption_weeks_alert: 4
 ```
 
-- 毎日の `ai-dailies build` が残した変更記録を全件読み、変更されたMemoryの現本文、正本の目次・抜粋、既存の記憶を生成AIに渡します。送信してよいファイルだけを指定してください。`reference_files` は絶対パス、ホームからのパス、Vault相対のMarkdownのglobです。`memory_sources` を省くと棚卸しはありません。
-- `vault.dreams.hypothesis_target` は、本人についての仮説を認めたときの置き場所です。仮説の記憶の `proposedTarget` にそのまま書きます。Vaultからの相対パスか、置き場所の呼び名を1行で書きます。既定は「本人についてのノート」です。
-- `vault.dreams.project_files` の既定は空です。送信してよい場合だけ、例えば `["AGENTS.md", "CLAUDE.md", "README.md", "docs/**/*.md"]` を指定します。Claude Codeの会話記録から元の作業フォルダを一意に確認でき、今も存在するときだけ、その直下を起点に相対globで該当プロジェクトのMarkdownを探します。
+- 毎日の `ai-dailies build` が残した変更記録を全件読み、変更されたMemoryの現本文、正本の目次・抜粋、既存の記憶を生成AIに渡します。送信してよいファイルだけを指定してください。`reference_files` と `self_notes` には、絶対パス、ホームからのパス、または `notes.root` からの相対パスでMarkdownのglobを書きます。`instruction_files` の対象は基準フォルダ内だけで、基準フォルダを省くと対象はありません。`memory_sources` を省くと棚卸しはありません。
+- `notes.dreams.hypothesis_target` は、本人についての仮説を認めたときの置き場所です。仮説の記憶の `proposedTarget` にそのまま書きます。ノートの基準フォルダからの相対パスか、置き場所の呼び名を1行で書きます。既定は「本人についてのノート」です。
+- `notes.dreams.project_files` の既定は空です。送信してよい場合だけ、例えば `["AGENTS.md", "CLAUDE.md", "README.md", "docs/**/*.md"]` を指定します。Claude Codeの会話記録から元の作業フォルダを一意に確認でき、今も存在するときだけ、その直下を起点に相対globで該当プロジェクトのMarkdownを探します。
 - `AI Memory Index.md` に、採否待ちの候補・仮説、観察中の傾向、事実が並びます。1件1ファイルで、配り先と採否を[Frontmatterに記録](docs/reference/data-contract.md#weekly-reflections-and-memory-notes)します。週のノートには変更へのリンク、短い説明、候補の配り先、区分別の件数を載せます。索引が100行を超えたら全件を残して警告します。棚卸しから作った記憶の「根拠」には元のMemoryのエージェント・プロジェクト（不明なら取得元）・名前と、変更記録にある会話IDを載せます。採否を付けても以前の週の記録は変わりません。
 - 新規候補は週5件、未決10件までです。未決候補があり、記憶を出力した直近4週に採用も却下もないときだけ警告します。8週根拠が増えなかった事実・傾向は索引から外し、ファイルを残します。本人が本文を直した記憶には根拠リンクと更新日時だけを反映します。
 - `--no-memories` と旧名 `--no-proposals` は週のノートだけを作ります。記憶を定期生成するときは、この引数を外します。`--no-raw-drilldown` は原文照会を省きます。生成は週4回までで、`--no-cache` は週次応答のcacheの読み書きを止めます。
 - `--fresh` は1週ずつ（`--weeks` なし）使い、作り直す週がこれまでに追加した記憶のうち、処理が書いたまま本人が本文もFrontmatterも直しておらず、採否待ち（`open`）で、後の週が触れていないものを外してから、日記から記憶を作り直します。外した記憶は生成AIに見せず、重複の照合にも使わないので、作り直しの結果は前の記憶に吸収されません。dry-runでは外す予定を `report.json` の `wouldRemoveMemories` に、本番では外した記憶を `removedMemories` に載せます。本番では外した記憶のファイルを消し、控えを `processes.state_root/ai-dreams/removed/` に残します。採否を付けた記憶、本人が直した記憶、ほかの週の記憶は残ります。
 - `--profile <名前>` は、その実行だけ `genai_profiles` の別のプロファイルで週の振り返りを作ります。`processes.ai_dreams.genai_profile` より優先します。モデルごとの違いを見るときは、`--fresh --dry-run` とプロファイルを替えて実行し、プレビューを比べます。
-- `--dry-run` はVaultに書かず、`processes.state_root/ai-dreams/<run-id>/notes/` に週と記憶と索引のプレビューを出します。実行フォルダには `report.json`、週別の記録、検証結果も残ります。複数週のプレビューも前週の状態を引き継ぎます。
+- `--dry-run` はノートを変えず、`processes.state_root/ai-dreams/<run-id>/notes/` に週と記憶と索引のプレビューを出します。実行フォルダには `report.json`、週別の記録、検証結果も残ります。複数週のプレビューも前週の状態を引き継ぎます。
 
 棚卸しは上から順に最初に当たる区分を採ります。別プロジェクト・取得元の同名・同内容のファイルと更新日時、元フォルダの有無（不明を含む）をCLIが調べます。同じ本文の写しは日時が違っても代表と同じ区分で1件ずつ記録し、記憶はまとめます。週の上限で見送っても週のJSONに理由が残ります。
 
@@ -542,11 +587,11 @@ processes:
 5. `app-only` は役に立っても、そのAIアプリにしかないツール・拡張・公開や共有の機能・セッションや保存場所・一時障害の注意、記憶の索引や仕組みの説明です。1つのAIで観察したWindows・シェル・Git・エディター・外部サービスや共通のCLIの注意は除きます。
 6. `share` は正本にない点で行動が変わる場合です。正本と照合してもなお決められない場合に限って共有側に寄せ、確認できた点、欠けている点や未確認の範囲、配り先案を残します。
 
-旧設定の `vault.dreams.target_action`、`vault.actions.proposal_block`、`processes.ai_dreams.write_proposals` と `stale_proposal_days` はまとめて一度警告し、無視します。次のメジャー版で受け付けなくなります。旧Actionブロックや台帳は読み書きしません。未決のものは本人が根拠と変更案を記憶に転記し、重複がないことを確かめてから古いブロックを整理してください。
+旧Actionブロックや台帳は読み書きしません。未決のものは本人が根拠と変更案を記憶に転記し、重複がないことを確かめてから古いブロックを整理してください。
 
 ## 4. 仕様
 
-- `--dry-run` は推論・ネットワーク・出力・cache・state・ロックの作成を行いません。週次の `ai-dreams build --dry-run` は推論を行い、stateにプレビュー・利用量・ロックを保存し、有効なら週次の生成応答をキャッシュします。また `actions link` と `ai-dailies build` の `--dry-run` は、レポート・下書き（`processes.state_root`）、会話の要点のcacheを書きます。`ai-dailies build --dry-run` は日記生成の推論・cache・利用量記録・ロックも使います。Vaultとアプリの保存場所・アーカイブには書きません。
+- 期間レビューの `--dry-run` は推論・ネットワーク・出力・cache・state・ロックの作成を行いません。週次の `ai-dreams build --dry-run` は推論を行い、stateにプレビューと利用量を保存し、有効なら週次の生成応答をキャッシュします。また `actions link` と `ai-dailies build` の `--dry-run` は、レポート・下書き（`processes.state_root`）、会話の要点のcacheを書きます。`ai-dailies build --dry-run` は日記生成の推論・cache・利用量記録・ロックも使います。ノートとアプリの保存場所・アーカイブには書きません。
 - 成功は終了コード0、失敗・保護で処理できない項目ありは1、引数の誤りや上限による未完了（AIの日記を次の実行に回したときを含む）は2、中断は130です。
 - 期間レビューの `max_calls` と `runtime_minutes` は、sourceごとの1回の実行に適用します。
 

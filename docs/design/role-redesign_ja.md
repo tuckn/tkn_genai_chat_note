@@ -7,7 +7,7 @@
 ## 1. なぜ作り替えるか
 
 - 週・月・年のReview Noteは、質問・学び・判断・未解決・洞察・AI改善案を1つのノートに入れようとして長くなり、何に使うノートなのかが定まらなかった。誤りを避ける指示を重ねた結果、文章も慎重で冗長になった。
-- Rawの保管は `tkn-genai-chat-archiver` に移った。会話の検索は `tkn-genai-chat-search` が担う。作業の決定・現状の正本はVaultのActionノートで、各AIが作業中に読み書きする。
+- Rawの保管は `tkn-genai-chat-archiver` に移った。会話の検索は `tkn-genai-chat-search` が担う。作業の決定・現状の正本はActionノートで、各AIが作業中に読み書きする。
 - 利用者はノートを書く前にAIへの依頼文を書くことが多い。会話には、Actionに書くはずだった内容が多く残っている。
 - 一方、Actionは数が多く、進捗の追加・方針の変更・分岐・重複・関係の更新が追いついていない。
 - AIが何をして、何がうまくいき、何に失敗したか（資料を探すときのつまずきを含む）は、利用者からは見えていない。
@@ -32,7 +32,7 @@ AIの日記と週の振り返りは、MetaのAIエージェントMuseの仕組�
 出力先ごとに置き方を分ける。
 
 - **既存のAction**：会話との対応と記録の有無を調べる。
-- **新しいAction**：日をまたいで根拠が溜まった候補だけを、`<actions_dir>` に下書き（`reviewStatus: draft`）として作る。候補を溜める場所はVaultの外（このCLIのstate）。
+- **新しいAction**：日をまたいで根拠が溜まった候補だけを、`<actions_dir>` に下書き（`reviewStatus: draft`）として作る。候補を溜める場所はノートのフォルダの外（このCLIのstate）。
 - **AIの日記**：前日のCodex・Claude Codeの会話から、AIの側の記録を `<ai_dailies_dir>` に1日1ファイルで作る。本人のDaily（`<dailies_dir>`）には書かず、リンクだけを置く。
 - **dreams**：週ごとの記録を作り、記憶を1件ずつ整理する。
 
@@ -83,7 +83,7 @@ CLIとSkill・エージェントの分担（2026-12-02決定）：
 - `tkn-genai-chat-search`（各アプリのログの読み方）と `tkn-genai-chat-archiver`（アーカイブの読み方）は、どちらもこのCLIの依存ライブラリとして自動で入る。archiverの定期実行や設定が要るのは、`archive`・`auto` を使うときだけ。
 - アーカイブを読むときは、その約束（確定したmanifestだけを読む、相対パスごとの最新版を使う、SHA-256を照合する、書き込まない）に従う。どちらの場所も書き込まない。アーカイブは、所有マーカーの `profile`・`sourceId` が設定の `app`・`source_id` と一致するときだけ読む（根拠IDの取得元が混ざらないようにするため）。
 - `auto` で「同じ会話」を見分ける単位は会話のファイルとする。Codexはファイル名（`.zst` を除く。圧縮しても `archived_sessions/` へ移しても同じ名前のため）、Claude Codeはプロジェクトのフォルダより下（セッションIDとサブエージェント。作業フォルダの名前を変えるとプロジェクトのフォルダ名が変わるため）で比べる。一方の場所が読めないとき（夜間にWSLが止まっているなど）は、エラーで止めず、もう一方だけを読んでレポートに示す（2026-11-06に本人が決めた）。
-- 作業フォルダ（`data_root`・`state_root`・会話の要点のcache）は、Vaultと、`chat_sources` に書いたすべての場所（modeで読まない場所や、無効にした取得元の場所も含む）と重ねない。
+- 作業フォルダ（`data_root`・`state_root`・会話の要点のcache）は、ノートの基準フォルダや各ノートのフォルダ、`chat_sources` に書いたすべての場所（modeで読まない場所や、無効にした取得元の場所も含む）と重ねない。
 - 日時はUTCで記録されることがあるため、設定の時差で現地の日付に直してから使う。
 
 ### 3.2. 会話の要点（session digest）
@@ -99,7 +99,7 @@ CLIとSkill・エージェントの分担（2026-12-02決定）：
 | `userRequests` | 本人の発言（3.3節）。根拠ID・日時・本文・貼り付けかどうか |
 | `assistantFinals` | 各ターンの最後のAIの回答。根拠ID・日時・本文（長さを制限） |
 | `toolEvents` | ツール実行。根拠ID・日時・ツール名・分類（読む・探す・一覧・編集・実行・Web・Skill・その他）・対象（パス・検索語）・成否・失敗の種類・結果の大きさ |
-| `vaultTouches` | 会話中に開いた・変えたVaultのノート（Action・Dailyなど） |
+| `noteTouches` | 会話中に開いた・変えたノート（Action・Dailyなど） |
 | `facts` | 機械的に分かる実施の事実（commitのハッシュ、書いたファイル、登録した定期実行など） |
 | `coverage` | 読めなかった行、知らない記録の種類の件数 |
 
@@ -190,7 +190,7 @@ CLIとSkill・エージェントの分担（2026-12-02決定）：
 | `task` | 作業の項目 | チェックボックスを1つ足す | 根拠がある |
 | `duplicate`・`split` | 両方のActionのNotes | 重複・分岐の指摘。採用されたら両方に本人の決定の行を足す。statusの変更は別の項目として出す | 両方のActionが実在する |
 
-- 行の形（種類の名前・主体の書き方・区切りの記号）は設定のテンプレートで変えられる。上は同梱する既定で、2026-11-09に改訂したVaultの形（日付の見出し `### YYYY-MM-DD` の下に、英語の大文字の種類と主体、半角の `: `）に合わせた。
+- 行の形（種類の名前・主体の書き方・区切りの記号）は設定のテンプレートで変えられる。上は同梱する既定で、2026-11-09に改訂した記録の形（日付の見出し `### YYYY-MM-DD` の下に、英語の大文字の種類と主体、半角の `: `）に合わせた。
 - 日付は、根拠の発言の日付（現地時間）とし、行はその日の見出しの下に置く。実行した日ではない。
 - 読み取りの既定の正規表現は、今の形と、2026-11-09より前の形（`- YYYY-MM-DD 決定（本人）：<結論>。根拠：<根拠>`。日付を行の先頭に書き、種類と主体が日本語）の両方を読む。
 - 提案の行（`PROPOSED`、前の形の `提案`）は段階1では作らない。AIの勧めは数が多く、すぐ埋まるため。
@@ -259,7 +259,7 @@ Actionの本文に差分案を置く方式は終了した。本人が記憶の�
 
 下書きの形：
 
-- 設定のテンプレート、または設定したコマンド（利用者のVaultのFrontmatter処理など）で作る。ファイル名の形も設定に従う。
+- 設定のテンプレート、または設定したコマンド（利用者のノートのFrontmatter処理など）で作る。ファイル名の形も設定に従う。
 - Frontmatter：確認の状態は `draft`、生成者は `<処理名> (<モデル名>)`。statusは事実から決める（作業の実体があれば作業中と着手日、なければ未着手）。親の候補が確かなら関係の項目に入れる。
 - 本文：Contextには本人の発言の引用だけを置く（AIの説明文は入れない）。Notesには根拠付きの記録の行を置く。
 - 新しいファイル全体が下書きなので、差分案のブロックは使わない。
@@ -345,7 +345,7 @@ Actionの本文に差分案を置く方式は終了した。本人が記憶の�
 
 ### 5.4. 出力
 
-ファイル：`<ai_dailies_dir>/<西暦>/<yyyyMMdd> {agent}.md`（例：`20261201 Claude Code.md`・`20261201 Codex.md`。2026-12-03決定で、生成AIエージェントごとに作成する形を推奨。設定で `{agent}` を省いた統合版 `<yyyyMMdd> AI.md` も引き続き使える）。本人のDailyと同じ名前にしない（Vault全体で同名を避け、`[[yyyyMMdd]]` が本人のDailyだけを指すようにするため）。`{agent}` を使う場合は Frontmatter に `agent: "<エージェント表示名>"` を含め、前日の持ち越しチェーン・数え上げ JSON（`<日付>-<app>.json`）・生成プロファイル（`processes.ai_dailies.agent_profiles`）もエージェントごとに分離する。
+ファイル：`<ai_dailies_dir>/<西暦>/<yyyyMMdd> {agent}.md`（例：`20261201 Claude Code.md`・`20261201 Codex.md`。2026-12-03決定で、生成AIエージェントごとに作成する形を推奨。設定で `{agent}` を省いた統合版 `<yyyyMMdd> AI.md` も引き続き使える）。本人のDailyと同じ名前にしない（リンク先全体で同名を避け、`[[yyyyMMdd]]` が本人のDailyだけを指すようにするため）。`{agent}` を使う場合は Frontmatter に `agent: "<エージェント表示名>"` を含め、前日の持ち越しチェーン・数え上げ JSON（`<日付>-<app>.json`）・生成プロファイル（`processes.ai_dailies.agent_profiles`）もエージェントごとに分離する。
 
 ```markdown
 ---
@@ -430,7 +430,7 @@ reviewStatus: unreviewed
 
 毎週月曜に前のISO週を振り返る。週のノートは当時の記録であり、その後の採否では直さない。記憶は今の状態を表す。指示書やSkill、本人の理解を記した正本、Actionに反映するかは、本人が会話で決める。
 
-`vault.ai_memories.dir` が未設定、または `--no-memories`（旧名 `--no-proposals`）なら週の記録だけを作る。日記のない週は従来どおり飛ばす。複数週では古い週から順に進み、プレビューでも記憶を引き継ぐ。
+`notes.ai_memories.dir` が未設定、または `--no-memories`（旧名 `--no-proposals`）なら週の記録だけを作る。日記のない週は従来どおり飛ばす。複数週では古い週から順に進み、プレビューでも記憶を引き継ぐ。
 
 ### 6.2. 週の観察
 
@@ -469,7 +469,7 @@ CLIは異内容の旧版を `conflict` に確定し、同内容の写しには�
 
 `open` だけが更新対象。本文の編集を検出した場合や、作り直す週より新しい根拠がある場合は、根拠リンクと更新日時だけを変える。新しい根拠がある記憶の統合・昇格・除外は行わない。本人の採用・却下は `adopted`・`rejected` として記憶に残す。同じ内容を再発行しない。事実と傾向は解消・反証または8週根拠の追加がなければ理由付きで `retired` にする。採否待ちの候補・仮説は自動で外さない。
 
-`AI Memory Index.md` は有効なものだけを候補、仮説、傾向、事実の順に載せる。83件を超えたら説明を32字に短縮し、100行を超えても有効な記憶を漏らさず警告する。本人確認後の仮説の配り先は設定 `vault.dreams.hypothesis_target` で決める。
+`AI Memory Index.md` は有効なものだけを候補、仮説、傾向、事実の順に載せる。83件を超えたら説明を32字に短縮し、100行を超えても有効な記憶を漏らさず警告する。本人確認後の仮説の配り先は設定 `notes.dreams.hypothesis_target` で決める。
 
 ### 6.5. 週の記録と評価
 
@@ -479,7 +479,7 @@ CLIは異内容の旧版を `conflict` に確定し、同内容の写しには�
 
 ### 6.6. 書き込み
 
-実行をロックし、日記と対象ノートを再照合する。所有していない週のノートや本人の編集は守り、30分以内の変更は延期する。記憶・索引・週のノートの更新前のハッシュと予定内容を一時記録し、途中で止まったら次の書き込み時に照合して残りを反映する。プレビューはVaultに書かない。
+実行をロックし、日記と対象ノートを再照合する。所有していない週のノートや本人の編集は守り、30分以内の変更は延期する。記憶・索引・週のノートの更新前のハッシュと予定内容を一時記録し、途中で止まったら次の書き込み時に照合して残りを反映する。プレビューは本番のノートを変更しない。
 
 ## 7. 既存の期間レビューとprofileの扱い
 
@@ -563,11 +563,11 @@ Aでの分担：
 
 ## 12. ノートの約束を設定で持つ
 
-利用者ごとに違うものは、すべて `config.yaml` の `vault` 節に置く。同梱するのは日本語の既定値と、その説明だけ。利用者の実際の値はリポジトリの外（利用者の設定フォルダ）に置き、commitしない。
+利用者ごとに違うものは、すべて `config.yaml` の `notes` 節に置く。同梱するのは日本語の既定値と、その説明だけ。利用者の実際の値はリポジトリの外（利用者の設定フォルダ）に置き、commitしない。
 
 | 設定 | 内容 | 例 |
 |---|---|---|
-| `root` | Vaultの場所 | `C:/path/to/vault` |
+| `root` | ノートの基準フォルダ（各 `dir` は絶対パスでも指定できる） | `C:/path/to/notes` |
 | `actions.dir`・`actions.filename` | Actionの置き場所（`null` ならActionを使わない）と、新しく作るときのファイル名の形 | `actions`、`"{created:%Y%m%d} {title}.md"` |
 | `actions.frontmatter` | 項目名の読み替え（ID・title・status・着手日・作成日時・完了日時・更新日時・確認の状態・生成者・関係・`aliases`・`repositories`・未判定の件数） | `id: noteId` |
 | `actions.statuses` | 「作業中」「未着手」「終了」などに当たる値 | `in_progress: [InProgress]`、`closed: [Completed, Done, Closed]` |
@@ -576,14 +576,14 @@ Aでの分担：
 | `ai_memories.dir` | 記憶と索引の置き場所。未設定なら週の記録だけ | `ai-memories` |
 | `actions.candidates` | 下書きにする条件（日数・作業の実体・本人の明言） | `min_days: 2` |
 | `actions.draft` | 下書きの確認の状態の値と、生成者の書き方 | `review_status: draft`、`generator: "{processor} ({model})"` |
-| `dailies.dir`・`dailies.filename` | 本人のDailyの置き場所と名前の形。AIの日記からリンクするためだけに使い、書き込まない | `dailies/{date:%Y}`、`"{date:%Y%m%d}.md"` |
-| `ai_dailies.dir`・`ai_dailies.filename`・`ai_dailies.type`・`ai_dailies.schema_version` | AIの日記の置き場所・名前の形・type・schemaVersion（0.51.0で実装し、0.53.0で `ai_logs` から改名した。`dir`・`filename` には `{date:<strftimeの形>}` だけを書ける） | `ai-dailies/{date:%Y}`、`"{date:%Y%m%d} AI.md"`、`aiDaily`、`1.0.0` |
+| `dailies.dir`・`dailies.filename` | 本人のDailyの置き場所と名前の形（`dir: null` ならリンクしない）。AIの日記からリンクするためだけに使い、書き込まない | `dailies/{date:%Y}`、`"{date:%Y%m%d}.md"` |
+| `ai_dailies.dir`・`ai_dailies.filename`・`ai_dailies.type`・`ai_dailies.schema_version` | AIの日記の置き場所・名前の形・type・schemaVersion（0.51.0で実装し、0.53.0で `ai_logs` から改名した。`dir`・`filename` では `{date:<strftimeの形>}` と `{agent}` を使える） | `ai-dailies/{date:%Y}`、`"{date:%Y%m%d} AI.md"`、`aiDaily`、`1.0.0` |
 | `ai_dreams.dir`・`ai_dreams.filename`・`ai_dreams.type` | dreamsの置き場所・名前の形・type | `ai-dreams/{isoyear}`、`"{isoyear}-W{isoweek:02d} AI.md"`、`aiDream` |
 | `dreams.project_files` | 確認した元の作業フォルダからの相対glob。既定は空 | `["AGENTS.md", "README.md", "docs/**/*.md"]` |
 | `dreams.reference_files` | 正本として読むMarkdownのglob | `["~/.codex/AGENTS.md", "C:/path/to/docs/*.md"]` |
 | `dreams.self_notes` | 「本人についてのノート」として候補の変える先に使ってよいノートのglob | `["profile/**/*.md"]` |
 | `dreams.hypothesis_target` | 本人が認めた仮説の置き場所。仮説の `proposedTarget` に書く | `profile/me.md` |
-| `new_note` | 新しいノートの作り方：同梱のテンプレート、または利用者が指定するコマンド | `command: ["node", "<vault>/path/to/frontmatter-cli", "create", ...]` |
+| `new_note` | 新しいノートの作り方：同梱のテンプレート、または利用者が指定するコマンド | `command: ["node", "<notes>/path/to/frontmatter-cli", "create", ...]` |
 | `review_status` | 確認の状態の項目名と値 | `key: reviewStatus`、`unreviewed: unreviewed`、`accepted: accepted` |
 | `instruction_files` | 改善先にする指示ファイルのglob | `["**/AGENTS.md", "**/CLAUDE.md", "**/SKILL.md", "specs/**/*.md"]` |
 
@@ -611,16 +611,16 @@ digests:
 設定で持てば、ほかの利用者・環境でも使える。privateにする必要はないと考える。ただし、次の前提は一般的でないため、READMEに明記する。
 
 - 「作業ノートのNotesに、日付・種類・主体・根拠付きの記録の行を残す」という運用を前提にする。この運用をしない人には、処理1の価値が小さい。AIの日記とdreamsは、この運用がなくても使える。
-- 旧設定 `vault.actions.proposal_block`、`vault.dreams.target_action`、`processes.ai_dreams.write_proposals` と `stale_proposal_days` は一度警告して無視し、次のメジャー版で廃止する。
+- 旧設定の `actions.proposal_block`、`dreams.target_action`、`processes.ai_dreams.write_proposals` と `stale_proposal_days` は設定schema 13で廃止した。
 - 既定ではアプリの保存場所を読むので、`tkn-genai-chat-archiver` の定期実行は要らない。アプリが消した古い会話まで読むには、archiverを使って `auto` にする。
 - CodexとClaude Codeのログの内部形式に依存する（どの利用者にも共通の制約）。
 - 最初は日本語のprofileと既定値だけを同梱する。
 
-公開に向かない作りになるのは、利用者のVaultの固定のパスや、利用者のVaultの中のスクリプトを、コードやテストに直接書く場合。新しいノートの作成も設定のコマンドで呼ぶ形にして避ける。
+公開に向かない作りになるのは、利用者のノートの固定のパスや、利用者のノートの中のスクリプトを、コードやテストに直接書く場合。新しいノートの作成も設定のコマンドで呼ぶ形にして避ける。
 
 ## 13. Frontmatter
 
-### 13.1. Actionへの追加の案（Vault側）
+### 13.1. Actionへの追加の案（ノート側）
 
 このCLIはこれらの項目がなくても動き、あれば使う（項目名は12節の設定で読み替える）。
 
@@ -677,5 +677,5 @@ digests:
 5. 期間レビューのコードとprofileを外す時期。
 6. 採否と配布を担当するSkillの具体的な運用。
 7. 各AIが作業の始めに記憶の索引を読む運用の効果。
-8. AIの日記とdreamsのtype（`aiDaily`・`aiDream`）を、Vaultの共通処理のregistryにも登録するか。
+8. AIの日記とdreamsのtype（`aiDaily`・`aiDream`）を、ノートの共通処理のregistryにも登録するか。
 9. Actionに足すFrontmatterの項目（13.1節）。

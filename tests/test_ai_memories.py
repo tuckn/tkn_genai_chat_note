@@ -1,7 +1,6 @@
-"""Synthetic Vault and offline Bridge tests of the memory planner and publishing protocol."""
+"""Synthetic notes folder and offline Bridge tests of the memory planner and publishing protocol."""
 
 import json
-import logging
 from collections import Counter
 from datetime import timedelta
 from pathlib import Path
@@ -11,6 +10,7 @@ import pytest
 import yaml
 from test_ai_dreams import DAY, NEXT, S1, WEEK, age, answer, diary, offline, read, setup
 
+from tkn_genai_chat_note.action_notes import _frontmatter
 from tkn_genai_chat_note.ai_daily_context import dream_headings
 from tkn_genai_chat_note.ai_dream_inventory import CATEGORIES
 from tkn_genai_chat_note.ai_dreams import build_ai_dreams
@@ -19,14 +19,13 @@ from tkn_genai_chat_note.cli import main
 from tkn_genai_chat_note.config import load_app_config
 from tkn_genai_chat_note.process_settings import AiMemoriesLocation, MemorySourceSettings
 from tkn_genai_chat_note.runtime import PipelineError
-from tkn_genai_chat_note.vault_actions import _frontmatter
 
 
 def project(tmp_path, **settings):
-    cfg, vault = setup(tmp_path, **settings)
-    diary(vault, DAY, body=f"作業の場所を記録した（Codex {S1}）")
-    cfg.vault.ai_memories = AiMemoriesLocation(dir="ai-memories")
-    return cfg, vault / "ai-memories"
+    cfg, note_folder = setup(tmp_path, **settings)
+    diary(note_folder, DAY, body=f"作業の場所を記録した（Codex {S1}）")
+    cfg.notes.ai_memories = AiMemoriesLocation(dir="ai-memories")
+    return cfg, note_folder / "ai-memories"
 
 
 def op(title="場所", kind="candidate", **kw):
@@ -90,12 +89,12 @@ def memories(folder):
 
 
 def refresh(cfg):
-    age(cfg.vault.root / f"ai-dreams/2026/{WEEK} AI.md")
+    age(cfg.notes.root / f"ai-dreams/2026/{WEEK} AI.md")
 
 
 def test_preview_and_natural_keys(tmp_path, monkeypatch):
     cfg, folder = project(tmp_path)
-    action = next(cfg.vault.actions_root.rglob("*.md"))
+    action = next(cfg.notes.actions_root.rglob("*.md"))
     before = action.read_bytes()
     ops = [op("入口#^[]?"), op("入口#^[]?"), op("参照", "tendency"), op("検証", "fact"), op("選択", "hypothesis")]
     calls = offline(monkeypatch, model(ops))
@@ -110,7 +109,7 @@ def test_preview_and_natural_keys(tmp_path, monkeypatch):
     index = (folder / INDEX).read_text(encoding="utf8")
     assert index.index("## candidate") < index.index("## hypothesis") < index.index("## tendency")
     assert index.count("- [[") == 4
-    assert dream_headings(cfg.vault, NEXT.date()).splitlines() == ["入口_____", "参照"]
+    assert dream_headings(cfg.notes, NEXT.date()).splitlines() == ["入口_____", "参照"]
     for p, m in notes.items():
         assert m["type"] == "aiMemory" and m["schemaVersion"] == "1.0.0" and UUID(m["noteId"])
         assert m["memoryStatus"] == "open" and m["reviewStatus"] == "unreviewed"
@@ -132,19 +131,21 @@ def test_preview_and_natural_keys(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("flag", ["--no-memories", "--no-proposals"])
-def test_disabled_and_deprecated(tmp_path, monkeypatch, flag, caplog):
+def test_disabled_and_deprecated(tmp_path, monkeypatch, flag):
     cfg, folder = project(tmp_path)
     path = tmp_path / "config.yaml"
     doc = yaml.safe_load(path.read_bytes())
-    doc["vault"]["actions"]["proposal_block"] = {"callout": "old"}
-    doc["vault"]["ai_memories"] = {"dir": "ai-memories"}
-    doc["processes"]["ai_dreams"] = {"write_proposals": True, "stale_proposal_days": 3}
+    doc["notes"]["ai_memories"] = {"dir": "ai-memories"}
     path.write_text(yaml.safe_dump(doc), encoding="utf8")
-    caplog.set_level(logging.WARNING, logger="tkn_genai_chat_note.config")
-    caplog.clear()
-    load_app_config(explicit_path=path, cwd=tmp_path)
-    assert len([r for r in caplog.records if "Ignored settings" in r.message]) == 1
-    assert all(k in caplog.text for k in ("proposal_block", "target_action", "write_proposals", "stale_proposal_days"))
+    for section, key in (("actions", "proposal_block"), ("dreams", "target_action"),
+                         ("ai_dreams", "write_proposals"), ("ai_dreams", "stale_proposal_days")):
+        parent = doc["processes" if section == "ai_dreams" else "notes"][section]
+        parent[key] = True
+        path.write_text(yaml.safe_dump(doc), encoding="utf8")
+        with pytest.raises(PipelineError, match=key):
+            load_app_config(explicit_path=path, cwd=tmp_path)
+        del parent[key]
+    path.write_text(yaml.safe_dump(doc), encoding="utf8")
     calls = offline(monkeypatch, answer)
     assert main(["--config", str(path), "ai-dreams", "build", "--week", WEEK, flag]) == 0
     assert len(calls) == 1 and not folder.exists()
@@ -164,7 +165,7 @@ def test_closed_and_human_edited(tmp_path, monkeypatch):
         edited.read_bytes().replace(b"reviewStatus: unreviewed", b"reviewStatus: accepted") + b"mine\r\n"
     )
     before = [p.read_bytes() for p in paths]
-    diary(cfg.vault.root, DAY + timedelta(weeks=1), body=f"記録（Codex {S1}）")
+    diary(cfg.notes.root, DAY + timedelta(weeks=1), body=f"記録（Codex {S1}）")
     report = run(cfg, week="2026-W46")
     assert report["complete"] and sorted(memories(folder)) == paths
     assert [p.read_bytes() for p in paths[:3]] == before[:3]
@@ -186,7 +187,7 @@ def test_two_limits_aging_promotion_and_alert(tmp_path, monkeypatch):
     refresh(cfg)
     assert run(cfg)["complete"] and len(memories(folder)) == 4
     for i in (1, 2, 3):
-        diary(cfg.vault.root, DAY + timedelta(weeks=i), body=f"記録（Codex {S1}）")
+        diary(cfg.notes.root, DAY + timedelta(weeks=i), body=f"記録（Codex {S1}）")
     assert not run(cfg, week="2026-W46", no_memories=True)["zeroAdoptionAlert"]
     key = f"M{sorted(first).index(trend) + 1}"
     offline(monkeypatch, model([op("新しい検証", op="promote", target=key), op("出口")]))
@@ -226,7 +227,7 @@ def test_inventory_all_categories_readonly_and_evidence(tmp_path, monkeypatch):
     dest.write_text(json.dumps(dict(schemaVersion="1.0.0", date=str(DAY), app="codex", changes=items)), encoding="utf8")
     ref = tmp_path / "rule.md"
     ref.write_text("## 比較先\n資料を照合する", encoding="utf8")
-    cfg.vault.dreams.reference_files = [str(ref)]
+    cfg.notes.dreams.reference_files = [str(ref)]
     ops = [
         op(c, "hypothesis" if c == "inference" else "candidate", sourceIds=[f"S{i}"])
         for i, c in enumerate(CATEGORIES, 1)
@@ -250,7 +251,7 @@ def test_batch_recovery_and_no_action_writes(tmp_path, monkeypatch):
     from tkn_genai_chat_note import ai_dreams
 
     cfg, folder = project(tmp_path)
-    action = next(cfg.vault.actions_root.rglob("*.md"))
+    action = next(cfg.notes.actions_root.rglob("*.md"))
     before = action.read_bytes()
     offline(monkeypatch, model([op()]))
     replace = ai_dreams._replace_if_unchanged
@@ -269,7 +270,7 @@ def test_batch_recovery_and_no_action_writes(tmp_path, monkeypatch):
     assert not (folder / INDEX).exists()
     run(cfg, week="2026-W44")
     assert (folder / INDEX).is_file() and action.read_bytes() == before
-    cfg.vault.ai_memories = AiMemoriesLocation(dir=cfg.vault.actions.dir)
+    cfg.notes.ai_memories = AiMemoriesLocation(dir=cfg.notes.actions.dir)
     refresh(cfg)
     with pytest.raises(PipelineError, match="actions"):
         run(cfg)
@@ -279,7 +280,7 @@ def test_batch_recovery_and_no_action_writes(tmp_path, monkeypatch):
 def test_four_memory_weeks_include_dry_overlay_and_exclude_legacy(tmp_path, monkeypatch):
     cfg, folder = project(tmp_path)
     for i in range(1, 4):
-        diary(cfg.vault.root, DAY - timedelta(weeks=i), body=f"記録（Codex {S1}）")
+        diary(cfg.notes.root, DAY - timedelta(weeks=i), body=f"記録（Codex {S1}）")
     path = cfg.processes.data_root / "ai-dreams/records/2026/2026-W41.json"
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps({"candidates": [{"proposalId": "P-00000000-01"}]}), encoding="utf8")
@@ -455,7 +456,7 @@ def test_current_values_and_conditions_in_conclusion_and_issues(tmp_path, field,
 
 def test_the_hypothesis_target_comes_from_the_settings(tmp_path, monkeypatch):
     cfg, folder = project(tmp_path)
-    cfg.vault.dreams.hypothesis_target = "profile/me.md"
+    cfg.notes.dreams.hypothesis_target = "profile/me.md"
     # Whatever the model answers, an empty destination included, the setting decides.
     ops = [op("選択", "hypothesis", destination=""), op("順序", "hypothesis", destination="elsewhere.md")]
     offline(monkeypatch, model(ops))
@@ -465,7 +466,7 @@ def test_the_hypothesis_target_comes_from_the_settings(tmp_path, monkeypatch):
 
 def test_a_week_without_action_notes(tmp_path, monkeypatch):
     cfg, folder = project(tmp_path)
-    cfg.vault.actions.dir = None
+    cfg.notes.actions.dir = None
     calls = offline(monkeypatch, model([op()]))
     report = run(cfg)
     assert report["complete"] and len(memories(folder)) == 1

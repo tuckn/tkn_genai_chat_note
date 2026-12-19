@@ -121,7 +121,7 @@ def test_workspace_never_guessed_and_project_files_opt_in(tmp_path):
         classify(unknown, "conflict", [unknown["signals"]["fileId"]])
     catalog = {"instructionFiles": [], "selfNotes": []}
     assert references(cfg, catalog, [], [], rows) == {}
-    cfg.vault.dreams = DreamsSettings(project_files=["README.md", "docs/**/*"])
+    cfg.notes.dreams = DreamsSettings(project_files=["README.md", "docs/**/*"])
     refs = references(cfg, catalog, [], [], rows)
     assert {v["body"] for v in refs.values()} == {"絵具", "色選び"}
     assert all(v["project"] == found["signals"]["project"] for v in refs.values())
@@ -201,7 +201,7 @@ def test_both_passes_see_signals_and_one_operation_binds_all_copies(tmp_path, mo
     root = tmp_path / "editor"
     root.mkdir()
     (root / "AGENTS.md").write_text("# 確認先\n色の指定方法", encoding="utf8")
-    cfg.vault.dreams = DreamsSettings(project_files=["AGENTS.md"])
+    cfg.notes.dreams = DreamsSettings(project_files=["AGENTS.md"])
     items = [
         entry(tmp_path, work, "描画", "図の色を確認する", stamp)
         for work, stamp in [(root, 1100000000), (tmp_path / "closed", 1200000000)]
@@ -230,7 +230,7 @@ def test_both_passes_see_signals_and_one_operation_binds_all_copies(tmp_path, mo
 
     calls = offline(monkeypatch, respond)
     assert run(cfg)["complete"] and len(calls) == 3
-    assert len(memories(cfg.vault.root / "ai-memories")) == 1
+    assert len(memories(cfg.notes.root / "ai-memories")) == 1
     record = read(cfg.processes.data_root / f"ai-dreams/records/2026/{WEEK}.json")
     a, b = record["memoryInventory"]
     assert a["category"] == b["category"] == "share"

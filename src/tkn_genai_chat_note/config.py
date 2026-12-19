@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import os
 import re
 import shutil
@@ -24,8 +23,8 @@ from .process_settings import (
     ChatSourceSettings,
     DigestSettings,
     MemorySourceSettings,
+    NotesSettings,
     ProcessSettings,
-    VaultSettings,
     _has_field,
 )
 from .report_settings import GenAIPriceScenario, UsageReportSettings
@@ -39,8 +38,8 @@ from .runtime import (
     atomic_write_text,
 )
 
-CONFIG_SCHEMA_VERSION: Literal["12.5.0"] = "12.5.0"
-_CONFIG_SCHEMA_VERSION_PARTS = (12, 5, 0)
+CONFIG_SCHEMA_VERSION: Literal["13.0.0"] = "13.0.0"
+_CONFIG_SCHEMA_VERSION_PARTS = (13, 0, 0)
 _CONFIG_SCHEMA_VERSION_PATTERN = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 APP_DIRECTORY_NAME = "genai_chat_note"
 CONFIG_EXAMPLE_RESOURCE = "resources/config.example.yaml"
@@ -134,7 +133,7 @@ class AppConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: Literal["12.5.0"] = CONFIG_SCHEMA_VERSION
+    schema_version: Literal["13.0.0"] = CONFIG_SCHEMA_VERSION
     sources: dict[SourceId, CodexSourceConfig] = Field(default_factory=lambda: {DEFAULT_SOURCE_ID: CodexSourceConfig()})
     cache_root: Path = Field(default_factory=default_user_cache_root)
     report_path: Path = Field(default_factory=lambda: default_app_root() / "reports")
@@ -143,14 +142,14 @@ class AppConfig(BaseModel):
     generation: GenerationConfig = Field(default_factory=GenerationConfig)
     runtime_minutes: int = Field(default=DEFAULT_RUNTIME_MINUTES, gt=0)
     model_timeout_seconds: int = Field(default=DEFAULT_MODEL_TIMEOUT_SECONDS, gt=0)
-    # Note processes (role redesign): where conversations are read, the Vault and work folders.
+    # Note processes (role redesign): where conversations are read, the notes folder and work folders.
     chat_sources: dict[SourceId, ChatSourceSettings] = Field(default_factory=dict)
     memory_sources: dict[SourceId, MemorySourceSettings] = Field(default_factory=dict)
     digests: DigestSettings = Field(default_factory=DigestSettings)
     utc_offset_minutes: int = Field(default=540, ge=-720, le=840)
     path_aliases: list[list[str]] = Field(default_factory=list)
     processes: ProcessSettings = Field(default_factory=ProcessSettings)
-    vault: VaultSettings = Field(default_factory=VaultSettings)
+    notes: NotesSettings = Field(default_factory=NotesSettings)
 
     _selected_source: str | None = PrivateAttr(default=None)
 
@@ -508,6 +507,10 @@ def _inspect_config_schema(value: dict[str, Any], path: Path) -> dict[str, Any]:
             f"unsupported newer configuration schema_version {raw_version!r}: {path}; "
             f"this application supports schema {CONFIG_SCHEMA_VERSION}; upgrade tkn-genai-chat-note"
         )
+    if major == 12 or (major == current_major and "vault" in value):
+        raise PipelineError(
+            f'unsupported configuration in {path}: rename "vault" to "notes" and set schema_version: "13.0.0"'
+        )
     if major != current_major:
         raise PipelineError(
             f"unsupported older configuration schema_version {raw_version!r}: {path}; this application "
@@ -518,20 +521,6 @@ def _inspect_config_schema(value: dict[str, Any], path: Path) -> dict[str, Any]:
         "schemaVersion": raw_version,
         "effectiveSchemaVersion": CONFIG_SCHEMA_VERSION,
     }
-
-
-def _ignore_legacy(layer: dict[str, Any]) -> set[str]:
-    ignored = set()
-    for group, section, key in (
-        ("vault", "dreams", "target_action"), ("vault", "actions", "proposal_block"),
-        ("processes", "ai_dreams", "write_proposals"), ("processes", "ai_dreams", "stale_proposal_days"),
-    ):
-        parent = layer.get(group)
-        values = parent.get(section) if isinstance(parent, dict) else None
-        if isinstance(values, dict) and key in values:
-            del values[key]
-            ignored.add(f"{group}.{section}.{key}")
-    return ignored
 
 
 def _config_properties(value: dict[str, Any]) -> dict[str, Any]:
@@ -556,7 +545,7 @@ def _resolve_paths(value: dict[str, Any], base: Path) -> dict[str, Any]:
     for key in ("raw_root", "data_root", "state_root", "cache_root", "report_path"):
         if result.get(key) is not None:
             result[key] = resolve(result[key])
-    for section, keys in (("processes", ("data_root", "state_root")), ("vault", ("root",))):
+    for section, keys in (("processes", ("data_root", "state_root")), ("notes", ("root",))):
         settings = result.get(section)
         if isinstance(settings, dict):
             for key in keys:
@@ -664,9 +653,9 @@ def _apply_runtime_overrides(
         sources["generation.genai_profile"] = "CLI option"
     target_names = [name]
     if ai_dailies and requested is None and provider is None:
-        vault_dailies = merged.get("vault", {}).get("ai_dailies", {})
-        per_agent = isinstance(vault_dailies, dict) and any(
-            _has_field(str(vault_dailies.get(key, "")), "agent") for key in ("dir", "filename")
+        notes_dailies = merged.get("notes", {}).get("ai_dailies", {})
+        per_agent = isinstance(notes_dailies, dict) and any(
+            _has_field(str(notes_dailies.get(key, "")), "agent") for key in ("dir", "filename")
         )
         if per_agent:
             raw_agent_profiles = daily.get("agent_profiles")
@@ -760,7 +749,6 @@ def resolve_app_config(
             "effectiveSchemaVersion": CONFIG_SCHEMA_VERSION,
         }
     ]
-    ignored: set[str] = set()
     for kind, path in layer_specs:
         if path is None:
             continue
@@ -778,7 +766,6 @@ def resolve_app_config(
             raw_layer = _read_layer(path)
             report.update(_inspect_config_schema(raw_layer, path))
             layer = _config_properties(raw_layer)
-            ignored.update(_ignore_legacy(layer))
             try:
                 validate_config_layer(AppConfig, layer)
             except ValueError as exc:
@@ -787,9 +774,6 @@ def resolve_app_config(
             _deep_merge(merged, resolved_layer)
             _mark_sources(sources, resolved_layer, f"{kind}: {path}")
     overrides = deepcopy(overrides or {})
-    ignored.update(_ignore_legacy(overrides))
-    if ignored:
-        logging.getLogger(__name__).warning("Ignored settings (removed next major): %s", ", ".join(sorted(ignored)))
     _apply_runtime_overrides(
         merged,
         overrides or {},
@@ -904,7 +888,6 @@ def validate_config_file_document(value: Any, path: Path) -> AppConfig:
     _inspect_config_schema(value, path)
     layer = _config_properties(value)
     try:
-        _ignore_legacy(layer)
         validate_config_layer(AppConfig, layer)
     except ValueError as exc:
         raise PipelineError(f"invalid configuration layer {path}: {exc}") from exc

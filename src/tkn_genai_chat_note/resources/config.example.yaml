@@ -1,4 +1,4 @@
-schema_version: "12.5.0"
+schema_version: "13.0.0"
 # One shared cache base; codex/source_id partitions are automatic.
 cache_root: ~/.cache/genai_chat_note
 
@@ -128,13 +128,13 @@ path_aliases: []
 #  - ["D:/path/to/work", "C:/path/to/work"]
 processes:
   data_root: ~/.tkn/genai_chat_note/processes/data  # Kept data, e.g. the AI's diary counts (ai-dailies/metrics).
-  # Reports. Must not lie in an application's folder, an archive or the Vault.
+  # Reports. Must not lie in an application's folder, an archive or the notes folder.
   state_root: ~/.tkn/genai_chat_note/processes/state
   actions:
     lookback_days: 14
   ai_dailies:
     genai_profile: null  # Inherit generation.genai_profile.
-    agent_profiles: {}  # Optional per-agent overrides when vault.ai_dailies uses {agent} (e.g. codex: codex-default).
+    agent_profiles: {}  # Optional per-agent overrides when notes.ai_dailies uses {agent} (e.g. codex: codex-default).
     language: ja
     use_ai: true
     cache: true
@@ -154,11 +154,13 @@ processes:
     max_pending_proposals: 10
     zero_adoption_weeks_alert: 4
 # Weekly builds never change Actions. Enable the memory folder to keep separate notes.
-vault:
-  root: null  # C:/path/to/vault
+notes:
+  # Each dir can be absolute (including ~/ and environment variables) or relative to root.
+  # Omit root if all locations in use are absolute. For example, actions can be D:/path/to/actions.
+  root: null  # C:/path/to/notes
   actions:
-    dir: actions  # Action notes, relative to root (subfolders are read too). null: no Action notes.
-    frontmatter:  # Frontmatter keys; null when the Vault does not use one.
+    dir: actions  # Action notes (subfolders are read too). null: no Action notes.
+    frontmatter:  # Frontmatter keys; null when the notes folder does not use one.
       id: null
       title: title
       status: status
@@ -181,14 +183,15 @@ vault:
     same_evidence: [同上]  # Evidence text that repeats the previous line's evidence.
     min_name_chars: 8  # Shortest title or alias that counts as a mention in a request (clue C).
     require_status: true  # Notes without a status (an inbox or index) are not linked.
-  # dir and filename below take {date:<strftime format>} fields only, relative to root.
+  # Daily and diary names take {date:<strftime format>} fields.
   dailies:  # The person's Daily (one note per date): only linked from the AI's diary, never written.
-    dir: dailies/{date:%Y}
+    dir: dailies/{date:%Y}  # null disables links to the person's Daily.
     filename: "{date:%Y%m%d}.md"
   # ai_memories: {dir: ai-memories}  # Omit for weekly notes only.
   dreams:
     # Only enable if the model may receive Markdown from verified project folders.
     project_files: []  # e.g. ["AGENTS.md", "CLAUDE.md", "README.md", "docs/**/*.md"]
+    # Both glob lists accept absolute paths or paths relative to notes.root.
     reference_files: []  # e.g. ["~/.codex/AGENTS.md", "~/.claude/skills/*/SKILL.md", "C:/path/to/docs/*.md"]
     self_notes: []       # For example ["profile/**/*.md"].
     # proposedTarget of a hypothesis: where confirmed facts about you belong, e.g. profile/me.md.

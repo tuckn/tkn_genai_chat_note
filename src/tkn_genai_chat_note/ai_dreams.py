@@ -12,6 +12,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .action_links import check_process_roots, load_link_actions
+from .action_notes import ActionNote
 from .ai_dailies import PLAIN, NoteIdentity, NoteState, _read, _replace_if_unchanged, _sha256, _yaml
 from .ai_daily_generation import DailyProfile
 from .ai_daily_render import _plain
@@ -19,17 +20,29 @@ from .ai_daily_text import redact, redact_value
 from .ai_dream_evidence import WeekEvidence
 from .ai_dream_generation import DreamContractError, Generation, drilldown_room
 from .ai_dream_history import adoption, baton, change_summary
-from .ai_dream_input import Row, catalog, contained, differences, discover, metrics, signals, week_name
+from .ai_dream_input import (
+    Row,
+    _dated_filename,
+    catalog,
+    contained,
+    days,
+    differences,
+    discover,
+    display_path,
+    metrics,
+    signals,
+    week_name,
+)
 from .ai_dream_inventory import CATEGORIES, organize
-from .ai_memories import INDEX, MemoryPlan, safe_target
+from .ai_memories import INDEX, MemoryPlan
 from .api_inference import ApiClient
 from .config import AppConfig
 from .generation_usage import usage_totals
 from .locks import exclusive_lock
+from .note_paths import calendar_files, check_files, check_outputs, preview_path, safe_target
 from .path_text import PathText
 from .process_settings import AiDreamsLocation, _has_field
 from .runtime import PipelineError, atomic_write_bytes, atomic_write_json
-from .vault_actions import ActionNote
 
 LOGGER = logging.getLogger(__name__)
 SECTIONS = {
@@ -243,7 +256,7 @@ def fit(record: Row, limit: int) -> None:
 def render(
     config: AppConfig, location: AiDreamsLocation, record: Row, notes: list[Row], title: str, identity: NoteIdentity
 ) -> bytes:
-    review = config.vault.review_status
+    review = config.notes.review_status
     fields = {
         "type": location.type,
         "schemaVersion": location.schema_version,
@@ -318,9 +331,7 @@ class WeeklyNotes(NoteState):
 
     def __init__(self, config: AppConfig, state_root: Path, dry: bool, *, memories: bool) -> None:
         super().__init__(contained(state_root, "notes.json"), strict=True)
-        assert config.vault.root
         self.config = config
-        self.vault = config.vault.root
         self.hashes = contained(state_root, "memory-ownership.json")
         self.overlay: dict[str, bytes] = {}
         self.removed: set[str] = set()
@@ -328,6 +339,9 @@ class WeeklyNotes(NoteState):
         self.intent = contained(state_root, "note-edit.json")
         if self.intent.is_file():
             intent = json.loads(self.intent.read_text(encoding="utf-8"))
+            expected = _weekly_target(config, date.fromisoformat(intent["monday"]))
+            if config.notes.key(expected) != intent["relative"]:
+                raise PipelineError("pending note-edit.json does not match the configured weekly note")
             if intent.get("edits"):
                 if not dry and not memories:
                     raise PipelineError("pending memory batch: resume with memory output enabled before publishing")
@@ -335,7 +349,7 @@ class WeeklyNotes(NoteState):
                     if not self._resume(intent):
                         raise PipelineError("interrupted write conflicts with a subsequent edit; review note-edit.json")
             else:
-                seen = _read(safe_target(config, intent["relative"]))
+                seen = _read(expected)
                 sha = _sha256(seen) if seen is not None else None
                 if sha == intent["ownership"]["sha256"]:
                     self._finish(intent, dry)
@@ -345,25 +359,23 @@ class WeeklyNotes(NoteState):
                     self.intent.unlink()
         self.ownership = json.loads(self.hashes.read_bytes()) if memories and self.hashes.exists() else {}
 
-    def check_destinations(self, relatives: list[str]) -> None:
-        # Resolve junctions even when the files have not been created yet.
-        paths = [contained(self.vault, name).resolve() for name in relatives]
-        files = {p.as_posix().casefold() for p in paths}
-        parents = (parent for path in paths for parent in path.parents)
-        if len(files) != len(paths) or any(parent.as_posix().casefold() in files for parent in parents):
-            raise PipelineError("weekly and memory output paths overlap")
+    def check_destinations(self, relatives: list[str], monday: date) -> None:
+        targets = [self.config.notes.path(name, "ai_dreams.dir") for name in relatives]
+        folders = (path.parent for path in calendar_files(self.config, days(monday)))
+        check_files(PathText(self.config.path_aliases), targets, folders)
 
     def _resume(self, intent: Row) -> bool:
         # Journal the complete batch before publishing its first file. A retry skips completed writes.
-        location = self.config.vault.ai_memories
+        location = self.config.notes.ai_memories
         if not location:
             return False
-        self.check_destinations([item["relative"] for item in intent["edits"]])
+        self.check_destinations([item["relative"] for item in intent["edits"]], date.fromisoformat(intent["monday"]))
         ready = []
         for item in intent["edits"]:
-            if item["relative"] != intent["relative"] and Path(item["relative"]).parent != Path(location.dir):
+            weekly = item["relative"] == intent["relative"]
+            path = safe_target(self.config, "ai_dreams" if weekly else "ai_memories", item["relative"])
+            if not weekly and path.parent.resolve() != self.config.notes.folder("ai_memories").resolve():
                 return False
-            path = safe_target(self.config, item["relative"])
             current = _read(path)
             content = item["content"].encode() if item["content"] is not None else None
             if current == content:
@@ -402,7 +414,7 @@ class WeeklyNotes(NoteState):
         content: bytes,
         plan: MemoryPlan | None,
     ) -> bool:
-        target = safe_target(self.config, relative)
+        target = safe_target(self.config, "ai_dreams", relative)
         intent: Row = {
             "relative": relative,
             "monday": monday.isoformat(),
@@ -439,7 +451,7 @@ class WeeklyNotes(NoteState):
                     }
                 )
             edits.append({"relative": relative, "before": intent["before"], "content": content.decode()})
-            self.check_destinations([item["relative"] for item in edits])
+            self.check_destinations([item["relative"] for item in edits], monday)
             intent.update(edits=edits, hashes=plan.ownership)
             atomic_write_json(self.intent, intent)
             if not self._resume(intent):
@@ -456,6 +468,11 @@ class WeeklyNotes(NoteState):
             return False
         self._finish(intent, False)
         return True
+
+
+def _weekly_target(config: AppConfig, monday: date) -> Path:
+    loc = config.notes.ai_dreams or AiDreamsLocation()
+    return safe_target(config, "ai_dreams", loc.relative_path(*monday.isocalendar()[:2]))
 
 
 def _build_week(
@@ -475,19 +492,13 @@ def _build_week(
 ) -> tuple[Row, Row]:
     run = generation.run
     week = week_name(monday)
-    root = config.vault.root
-    assert root
-    loc = config.vault.ai_dreams or AiDreamsLocation()
-    relative = loc.relative_path(*monday.isocalendar()[:2])
-    target = safe_target(config, relative)
-    if config.vault.ai_memories:
-        memory_dir = contained(root, config.vault.ai_memories.dir).resolve()
-        if target.parent.resolve() == memory_dir or memory_dir.is_relative_to(target.resolve()):
-            raise PipelineError("vault.ai_dreams and vault.ai_memories output paths overlap")
+    loc = config.notes.ai_dreams or AiDreamsLocation()
+    target = _weekly_target(config, monday)
+    relative = config.notes.key(target)
     warnings: list[str] = []
     unreadable_dailies: list[str] = []
     notes = discover(config, monday, warnings, unreadable=unreadable_dailies)
-    report: Row = {"week": week, "vaultPath": relative, "dailyCount": len(notes), "warnings": warnings}
+    report: Row = {"week": week, "noteKey": relative, "dailyCount": len(notes), "warnings": warnings}
     report["zeroAdoptionAlert"] = False
     if unreadable_dailies:
         return {**report, "note": "error", "reason": f"unreadable daily note(s): {'; '.join(unreadable_dailies)}"}, {}
@@ -537,7 +548,7 @@ def _build_week(
     # A fresh run hides what it takes out, also what an earlier week of the same dry run took out.
     hidden = (
         frozenset(
-            contained(root, plan.dir + "/" + name)
+            contained(plan.root, name)
             # The index on disk still names what is taken out.
             for name in [*plan.removed, *plan.hidden, *([INDEX] if plan.removed else [])]
         )
@@ -547,16 +558,16 @@ def _build_week(
     allowed = catalog(config, notes, stats.conversations, actions, warnings, hidden)
     payload = {
         "week": week,
-        "dailies": notes,
+        "dailies": [{**d, "path": display_path(d["path"])} for d in notes],
         "metrics": stats.public(),
         "previousMetrics": old.public(),
         "delta": delta,
         "memoryStage": apply,
         "maxCandidates": settings.max_candidates,
         "maxDrilldownRequests": requests_limit,
-        "catalog": allowed,
+        "catalog": allowed.entries,
         "baton": reference,
-        "signals": signals(notes, stats, actions, use_actions=config.vault.actions.dir is not None),
+        "signals": signals(notes, stats, actions, use_actions=config.notes.actions.dir is not None),
         "topConversations": evidence.top(stats),
     }
     try:
@@ -590,7 +601,7 @@ def _build_week(
             schemaVersion="3.0.0",
             week=week,
             statisticsLine=statistic(
-                notes, stats.overall, delta["totals"], actions=config.vault.actions.dir is not None
+                notes, stats.overall, delta["totals"], actions=config.notes.actions.dir is not None
             ),
             checkedAcceptedIds=checked_accepted,
         )
@@ -601,15 +612,17 @@ def _build_week(
                 monday,
                 notes,
                 record,
-                allowed,
+                allowed.entries,
                 actions,
                 plan.directory(),
                 warnings,
                 hidden,
+                allowed.paths,
             )
             record["inventoryEnabled"] = bool(config.memory_sources)
             named_week = all(_has_field(loc.filename, field) for field in ("isoyear", "isoweek"))
-            plan.apply(record, target.stem if named_week else relative[:-3], notes, rows, ops, chats, visible)
+            link = target.stem if named_week or Path(relative).is_absolute() else relative[:-3]
+            plan.apply(record, link, notes, rows, ops, chats, visible)
             record["memoryChanges"] = _placed(
                 _record(state.data, monday),
                 record["memoryChanges"],
@@ -637,7 +650,7 @@ def _build_week(
     if discover(config, monday, warnings, unreadable=recheck_unreadable) != notes or recheck_unreadable:
         return {**report, "note": "deferred", "reason": "source diaries changed during generation"}, {}
     for c in record["candidates"]:
-        if c["targetKind"] in {"self_note", "action"} and not contained(root, c["target"]).is_file():
+        if c["targetKind"] in {"self_note", "action"} and not allowed.paths[c["target"]].is_file():
             return {**report, "note": "deferred", "reason": "a proposed target moved during generation"}, {}
     if _read(target) != seen:
         return {**report, "note": "deferred", "reason": "weekly note changed during generation"}, {}
@@ -654,13 +667,13 @@ def _build_week(
     status = "unchanged" if seen == content else ("rebuild" if seen else "create")
     if dry:
         if plan:
-            state.check_destinations([relative, *(f"{plan.dir}/{name}" for name in plan.files)])
+            state.check_destinations([relative, *(f"{plan.dir}/{name}" for name in plan.files)], monday)
             state.overlay.update(plan.files)
             state.removed.update(plan.removed)
             state.ownership = plan.ownership
             for name, b in plan.files.items():
-                atomic_write_bytes(contained(run / "notes", plan.dir + "/" + name), b)
-        preview = contained(run / "notes", relative)
+                atomic_write_bytes(preview_path(run, plan.dir + "/" + name), b)
+        preview = preview_path(run, relative)
         atomic_write_bytes(preview, content)
         report.update(note=status if status == "unchanged" else "would-" + status, previewPath=str(preview))
         if removed:
@@ -674,6 +687,23 @@ def _build_week(
         if removed:
             report["removedMemories"] = removed
     return report, record
+
+
+def _check_link_names(config: AppConfig) -> None:
+    """External WikiLinks have only the filename to distinguish different days and weeks."""
+    notes = config.notes
+    if Path(notes.key(notes.folder("ai_dailies"))).is_absolute() and not _dated_filename(notes.ai_dailies.filename):
+        raise PipelineError(
+            "notes.ai_dailies.filename outside notes.root must identify a date, e.g. {date:%Y%m%d} AI.md"
+        )
+    weekly = notes.ai_dreams or AiDreamsLocation()
+    if Path(notes.key(notes.folder("ai_dreams"))).is_absolute() and not all(
+        _has_field(weekly.filename, field) for field in ("isoyear", "isoweek")
+    ):
+        raise PipelineError(
+            "notes.ai_dreams.filename outside notes.root must include {isoyear} and {isoweek}, "
+            "e.g. {isoyear}-W{isoweek:02d} AI.md"
+        )
 
 
 def build_ai_dreams(
@@ -690,40 +720,37 @@ def build_ai_dreams(
     profile: str | None = None,
     now: datetime | None = None,
 ) -> Row:
-    vault = config.vault.root
-    if not vault or not vault.is_dir():
-        raise PipelineError("ai-dreams build requires an existing vault.root")
     zone = timezone(timedelta(minutes=config.utc_offset_minutes))
     now = (now or datetime.now(zone)).astimezone(zone)
     dates = _weeks(week, weeks, now.date(), dry_run)
     settings = config.processes.ai_dreams
     if profile is not None and profile not in config.genai_profiles:
         raise PipelineError(f"unknown GenAI profile: {profile!r}")
-    if fresh and not (config.vault.ai_memories and not (no_memories or no_proposals)):
-        raise PipelineError("--fresh needs memory output: set vault.ai_memories and drop --no-memories")
+    if fresh and not (config.notes.ai_memories and not (no_memories or no_proposals)):
+        raise PipelineError("--fresh needs memory output: set notes.ai_memories and drop --no-memories")
     if fresh and weeks != 1:
         # Weeks share links and the open candidate limit; rebuild them fresh one at a time.
         raise PipelineError("--fresh builds one week at a time: drop --weeks")
     cache = config.cache_root / "ai-dreams" if settings.cache and not no_cache else None
     paths = PathText(config.path_aliases)
+    apply = bool(config.notes.ai_memories and not (no_memories or no_proposals))
+    outputs = ("ai_dreams", "ai_memories") if apply else ("ai_dreams",)
     extra = (("weekly response cache", cache),) if cache else ()
     check_process_roots(config, paths, extra=extra)
+    _check_link_names(config)
+    check_outputs(config, paths, (day for monday in dates for day in days(monday)), *outputs)
+    config.notes.globs("self_notes")
+    if apply:
+        config.notes.globs("reference_files")
+    loaded, issues, _, _ = load_link_actions(config, paths)
+    actions = [a for a in loaded if not a.issues]
     state_root = contained(config.processes.state_root, "ai-dreams")
     with ExitStack() as stack:
         stack.enter_context(
             exclusive_lock(state_root / ".lock", "another ai-dreams build is running", create_parent=True)
         )
         run = state_root / (now.strftime("%Y%m%dT%H%M%S%z") + "-" + uuid4().hex[:8])
-        apply = bool(config.vault.ai_memories and not (no_memories or no_proposals))
         state = WeeklyNotes(config, state_root, dry_run, memories=apply)
-        actions: list[ActionNote] = []
-        issues: list[str] = []
-        action_root = config.vault.actions_root
-        if action_root and action_root.is_dir():
-            if not action_root.resolve().is_relative_to(vault.resolve()):
-                raise PipelineError("vault.actions.dir leaves vault.root")
-            loaded, issues, _, _ = load_link_actions(config, paths)
-            actions = [a for a in loaded if a.path.resolve().is_relative_to(action_root.resolve()) and not a.issues]
         name = profile or settings.genai_profile or config.generation.genai_profile
         selected = config.generation.model_copy(update={"genai_profile": name})
         inference = config.model_copy(update={"generation": selected}).inference_config()
@@ -785,7 +812,7 @@ def build_ai_dreams(
             LOGGER.warning("%s", warning)
         report = {
             "ok": True,
-            "schemaVersion": "1.0.0",
+            "schemaVersion": "2.0.0",
             "runId": run.name,
             "dryRun": dry_run,
             "weeks": results,

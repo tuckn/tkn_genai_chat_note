@@ -8,9 +8,9 @@ from dataclasses import dataclass
 from datetime import date
 from typing import TypedDict
 
+from .action_notes import ActionNote, notes_lines
 from .ai_daily_text import redact
-from .process_settings import VaultSettings
-from .vault_actions import ActionNote, notes_lines
+from .process_settings import NotesSettings
 
 CARRY = re.compile(r"^##\s+持ち越し\s*$")
 TROUBLE = re.compile(r"^##\s+うまくいかなかったこと\s*$")
@@ -38,12 +38,13 @@ def previous_carry_texts(body: str) -> list[str]:
     return claims
 
 
-def dream_headings(vault: VaultSettings, as_of: date) -> str:
+def dream_headings(notes: NotesSettings, as_of: date) -> str:
     """Only read the generated index. A later observation cannot inform a backfilled day."""
-    if not vault.root or not vault.ai_memories:
+    if not notes.ai_memories:
         return ""
-    path = vault.root / vault.ai_memories.dir / "AI Memory Index.md"
-    if not path.resolve().is_relative_to(vault.root.resolve()) or not path.is_file():
+    folder = notes.folder("ai_memories")
+    path = folder / "AI Memory Index.md"
+    if not path.resolve().is_relative_to(folder.resolve()) or not path.is_file():
         return ""
     titles = []
     selected = False

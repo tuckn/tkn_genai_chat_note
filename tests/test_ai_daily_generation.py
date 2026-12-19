@@ -25,11 +25,11 @@ from tkn_genai_chat_note.usage_report import collect_usage
 
 
 def setup(root, **settings):
-    path, vault = configure(root)
+    path, note_folder = configure(root)
     doc = yaml.safe_load(path.read_text(encoding="utf-8"))
     doc["processes"]["ai_dailies"] = settings
     path.write_text(yaml.safe_dump(doc), encoding="utf-8")
-    return path, vault
+    return path, note_folder
 
 
 def entry(alias, text="Claude Codeが作業した", **kwargs):
@@ -163,7 +163,7 @@ def test_lookup_hotspots_match_the_day_counts_and_fold_subcalls(tmp_path, monkey
 
 
 def test_cli_profile_precedence_usage_and_no_ai(tmp_path, monkeypatch, capsys):
-    path, vault = setup(tmp_path, genai_profile="claude-default")
+    path, note_folder = setup(tmp_path, genai_profile="claude-default")
     calls = offline(monkeypatch)
     args = ["--config", str(path), "ai-dailies", "build", "--date", str(DAY), "--json", "--dry-run"]
     for flags, provider, model in [([], "claude-code", None), (["--model", "chosen"], "claude-code", "chosen"),
@@ -174,7 +174,7 @@ def test_cli_profile_precedence_usage_and_no_ai(tmp_path, monkeypatch, capsys):
         assert report["modelCalls"] == 1 and report["usage"]["inputTokens"] == 10
         assert calls[-1][0].provider == provider and calls[-1][0].model == model
     assert calls[-1][0].reasoning_effort == "high"
-    assert not (vault / NOTE).exists()
+    assert not (note_folder / NOTE).exists()
     config = load_app_config(explicit_path=path, cwd=tmp_path)
     usage = collect_usage(config)
     assert len([r for r in usage["records"] if r["command"] == "ai-dailies build"]) == 3
@@ -184,7 +184,7 @@ def test_cli_profile_precedence_usage_and_no_ai(tmp_path, monkeypatch, capsys):
 
 
 def test_daily_alias_quote_action_validation_and_cache(tmp_path, monkeypatch):
-    path, vault = setup(tmp_path)
+    path, note_folder = setup(tmp_path)
     config = load_app_config(explicit_path=path, cwd=tmp_path)
 
     def answer(payload):
@@ -204,7 +204,7 @@ def test_daily_alias_quote_action_validation_and_cache(tmp_path, monkeypatch):
     result = build_ai_dailies(config, end=DAY, dry_run=False, now=NOW)
     day = result["days"][0]
     assert day["note"] == "created" and result["complete"]
-    note = (vault / NOTE).read_text(encoding="utf-8")
+    note = (note_folder / NOTE).read_text(encoding="utf-8")
     head, body = note.split("\n---\n", 1)
     metadata = yaml.safe_load(head[4:])
     assert metadata["generator"] == "tkn-genai-chat-note (actual-model)"
@@ -238,9 +238,9 @@ def test_daily_alias_quote_action_validation_and_cache(tmp_path, monkeypatch):
                                                 ("assistant-check", False), ("contradictory-check", False),
                                                 ("unknown-carry", False), ("too-many-exclusions", False)])
 def test_repair_and_failure_do_not_publish_partial_notes(tmp_path, monkeypatch, failure, repair):
-    path, vault = setup(tmp_path)
+    path, note_folder = setup(tmp_path)
     config = load_app_config(explicit_path=path, cwd=tmp_path)
-    before = tree(vault)
+    before = tree(note_folder)
     attempts = 0
 
     def answer(payload):
@@ -292,34 +292,34 @@ def test_repair_and_failure_do_not_publish_partial_notes(tmp_path, monkeypatch, 
     journal = config.processes.state_root / "ai-dailies" / "usage" / result["runId"]
     assert len(list(journal.glob("*.json"))) == attempts
     if not repair:
-        assert result["days"][0]["note"] == "error" and tree(vault) == before
+        assert result["days"][0]["note"] == "error" and tree(note_folder) == before
         assert not (config.processes.state_root / "ai-dailies/notes.json").exists()
         assert not list((config.cache_root / "ai-dailies").glob("*.json"))
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_chained_context_is_date_scoped_and_only_contains_selected_sections(tmp_path, monkeypatch, dry_run):
-    path, vault = setup(tmp_path)
+    path, note_folder = setup(tmp_path)
     doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-    doc["vault"]["ai_memories"] = {"dir": "memories"}
+    doc["notes"]["ai_memories"] = {"dir": "memories"}
     path.write_text(yaml.safe_dump(doc), encoding="utf-8")
     config = load_app_config(explicit_path=path, cwd=tmp_path)
-    dreams = vault / "ai-dreams/2026"
+    dreams = note_folder / "ai-dreams/2026"
     dreams.mkdir(parents=True)
-    (vault / "memories").mkdir()
-    (vault / "memories/AI Memory Index.md").write_text(
+    (note_folder / "memories").mkdir()
+    (note_folder / "memories/AI Memory Index.md").write_text(
         "## candidate\n- [[link|候補44]] 詳細は不要（2026-W44）\n- [[late|候補46]] 後日（2026-W46）\n"
         "## fact\n- [[fact|候補40]] 対象外（2026-W40）\n", encoding="utf-8")
-    action = vault / "notes/actions/2026" / f"{ACTION}.md"
+    action = note_folder / "notes/actions/2026" / f"{ACTION}.md"
     with action.open("a", encoding="utf-8") as f:
         f.write("## Goal\n目標1\n目標2\n目標3\n目標4\n## Log\n" + "\n".join(f"ログ{i}" for i in range(8)))
-    seed = vault / "ai-dailies/2026/20261102 AI.md"
+    seed = note_folder / "ai-dailies/2026/20261102 AI.md"
     seed.parent.mkdir(parents=True)
     seed.write_text("## 今日やったこと\n昨日だけの事実\n## 持ち越し\n初日の種\n## うまくいかなかったこと\n"
                     "- 未解決の原因\n- 解決済みの問題\n- 未解決だったが修正済み\n", encoding="utf-8")
     write_transcript(tmp_path, S2, [record("user", "前日の作業", S2, "C:/demo", "2026-11-03T01:00:00Z"),
                                     record("assistant", "本日だけの回答", S2, "C:/demo", "2026-11-04T01:00:00Z")])
-    before = tree(vault)
+    before = tree(note_folder)
 
     def answer(payload):
         value = response(payload)
@@ -345,13 +345,13 @@ def test_chained_context_is_date_scoped_and_only_contains_selected_sections(tmp_
     assert all(s not in first + second for s in ("候補40", "候補46", "詳細は不要", "解決済みの問題",
                                                  "昨日だけの事実", "目標4", "ログ2", "対象外", "修正済み"))
     assert "前日の作業" not in [e["text"] for g in calls[1][2]["workGroups"] for e in g["evidence"]]
-    assert len(second) <= 3000 and (not dry_run or tree(vault) == before)
-    second_note = Path(result["days"][1].get("previewPath") or vault / NOTE)
+    assert len(second) <= 3000 and (not dry_run or tree(note_folder) == before)
+    second_note = Path(result["days"][1].get("previewPath") or note_folder / NOTE)
     assert second_note.read_text(encoding="utf-8").endswith("## 持ち越し\n\nなし\n")
 
 
 def test_busy_day_groups_parent_and_orphan_subcalls_and_keeps_the_counts(tmp_path, monkeypatch):
-    path, vault = setup(tmp_path)
+    path, note_folder = setup(tmp_path)
     folder = tmp_path / "codex/sessions/2026/11/04"
     folder.mkdir(parents=True)
     doc = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -395,13 +395,13 @@ def test_busy_day_groups_parent_and_orphan_subcalls_and_keeps_the_counts(tmp_pat
     packet = read(Path(result["reportPath"]).parent / str(DAY) / "day/input.json")
     assert 0 < packet["subcallChars"] * 5 <= packet["payloadChars"]
     assert all(any(not e.get("subcall") for e in g["evidence"]) for g in groups if g["interactive"])
-    body = (vault / NOTE).read_text(encoding="utf-8").split("\n---\n", 1)[1]
+    body = (note_folder / NOTE).read_text(encoding="utf-8").split("\n---\n", 1)[1]
     validated = read(Path(result["reportPath"]).parent / str(DAY) / "day/validation.json")["sections"]
     assert sum(e["text"].startswith("関連レビュー") for e in validated[SECTIONS[0]]) == 1
     assert 4 <= body.count("- 作業") <= 6 and len(body) <= 2000
     assert "読込失敗の具体的な原因" in body and "本人の判断基準" in body
     # The person edits the compressed diary. Previously covered, uncited sessions are not new work.
-    note = vault / NOTE
+    note = note_folder / NOTE
     note.write_bytes(note.read_bytes().replace(b"\n", b"\r\n") + "本人の追記\r\n".encode())
     ts = (NOW - timedelta(hours=1)).timestamp()
     os.utime(note, (ts, ts))
@@ -426,7 +426,7 @@ def test_busy_day_groups_parent_and_orphan_subcalls_and_keeps_the_counts(tmp_pat
 
 
 def test_optional_fields_pasted_quotes_and_failed_corrections(tmp_path, monkeypatch):
-    path, vault = setup(tmp_path, max_input_chars=4000, max_context_chars=300, max_output_chars=600)
+    path, note_folder = setup(tmp_path, max_input_chars=4000, max_context_chars=300, max_output_chars=600)
     config = load_app_config(explicit_path=path, cwd=tmp_path)
     write_transcript(tmp_path, S1, [
         record("user", "条件の <pasted_content>候補 A</pasted_content> を比較してから判断したい", S1,
@@ -457,15 +457,15 @@ def test_optional_fields_pasted_quotes_and_failed_corrections(tmp_path, monkeypa
     assert result["complete"] and result["discardedQuotes"] == 1 and result["modelCalls"] == 1
     assert "確定訂正 0件" in note and "「条件の 候補 A を比較」" in note and "AIだけが言ったこと" not in note
     assert len(calls[0][1]) <= 4000 and len(note.split("\n---\n", 1)[1]) <= 600
-    assert not (vault / NOTE).exists()
+    assert not (note_folder / NOTE).exists()
 
 
 def test_corrupt_output_keeps_previous_note_and_a_later_day_can_run(tmp_path, monkeypatch):
-    path, vault = setup(tmp_path)
+    path, note_folder = setup(tmp_path)
     config = load_app_config(explicit_path=path, cwd=tmp_path)
     offline(monkeypatch)
     assert build_ai_dailies(config, end=DAY, dry_run=False, now=NOW)["complete"]
-    original = (vault / NOTE).read_bytes()
+    original = (note_folder / NOTE).read_bytes()
     index = config.processes.state_root / "ai-dailies/notes.json"
     identity = read(index)["notes"][NOTE]
     write_transcript(tmp_path, S2, [record("user", "翌日の作業", S2, "C:/demo", "2026-11-05T03:00:00Z")])
@@ -473,7 +473,7 @@ def test_corrupt_output_keeps_previous_note_and_a_later_day_can_run(tmp_path, mo
     result = build_ai_dailies(config, end=DAY + timedelta(days=1), days=2, dry_run=False,
                               no_cache=True, now=NOW + timedelta(days=1))
     assert not result["complete"] and [d["note"] for d in result["days"]] == ["error", "created"]
-    assert len(calls) == 3 and (vault / NOTE).read_bytes() == original and read(index)["notes"][NOTE] == identity
+    assert len(calls) == 3 and (note_folder / NOTE).read_bytes() == original and read(index)["notes"][NOTE] == identity
 
 
 def test_model_can_confirm_a_user_correction_without_regex_candidates(tmp_path, monkeypatch):
@@ -512,7 +512,7 @@ def test_model_can_confirm_a_user_correction_without_regex_candidates(tmp_path, 
 
 
 def test_verdicts_exclusions_and_quiet_day_are_reflected_in_the_published_page(tmp_path, monkeypatch):
-    path, vault = setup(tmp_path)
+    path, note_folder = setup(tmp_path)
     config = load_app_config(explicit_path=path, cwd=tmp_path)
     turns = ["会社の環境で使って改善案が挙がりました", "違う案も比較して", "違う点は何ですか",
              "違う、その方法では出所を追えないので出典を先に確認して", "設定を反映した"]
@@ -552,7 +552,7 @@ def test_verdicts_exclusions_and_quiet_day_are_reflected_in_the_published_page(t
     assert body.count("「出典を先に確認して」") == 1 and "「出典を先に確認して」 — 判断を説明" in body
     excluded = ("設定を反映した", "一度の依頼", "不確かな訂正", "別案を好む", "余分な事例")
     assert all(word not in body for word in excluded)
-    assert "確定訂正 1件" in body and not (vault / NOTE).exists()
+    assert "確定訂正 1件" in body and not (note_folder / NOTE).exists()
     audit, = read(run["reportPath"])["days"][0]["extractions"]
     for name in ("falsePositiveCorrections", "discardedAsChangelog"):
         assert audit[name] == validation[name] and audit[name][0]["evidenceIds"][0].startswith("claude-code/pc/")
@@ -560,17 +560,17 @@ def test_verdicts_exclusions_and_quiet_day_are_reflected_in_the_published_page(t
 
 
 def test_fourteen_day_chain_requires_current_evidence_and_stops_after_resolution(tmp_path, monkeypatch):
-    path, vault = setup(tmp_path)
+    path, note_folder = setup(tmp_path)
     config = load_app_config(explicit_path=path, cwd=tmp_path)
     start = DAY - timedelta(days=13)
-    seed = vault / f"ai-dailies/2026/{start - timedelta(days=1):%Y%m%d} AI.md"
+    seed = note_folder / f"ai-dailies/2026/{start - timedelta(days=1):%Y%m%d} AI.md"
     seed.parent.mkdir(parents=True)
     seed.write_text("## 持ち越し\n- 検証を続ける\n- 古い調査\n- 別の修正\n- 未確認の論点\n", encoding="utf-8")
     for n in range(14):
         sid = str(UUID(int=n + 100))
         when = f"{start + timedelta(days=n)}T03:00:00Z"
         write_transcript(tmp_path, sid, [record("user", f"検証の進捗{n}", sid, "C:/demo", when)])
-    before = tree(vault)
+    before = tree(note_folder)
 
     def answer(payload):
         value = response(payload)
@@ -594,7 +594,7 @@ def test_fourteen_day_chain_requires_current_evidence_and_stops_after_resolution
 
     calls = offline(monkeypatch, answer)
     run = build_ai_dailies(config, end=DAY, days=14, dry_run=True, now=NOW)
-    assert run["complete"] and len(calls) == 14 and before == tree(vault)
+    assert run["complete"] and len(calls) == 14 and before == tree(note_folder)
     for i, day in enumerate(run["days"]):
         carry = Path(day["previewPath"]).read_text(encoding="utf-8").split("## 持ち越し\n", 1)[1]
         assert "書き写そうとした項目" not in carry
@@ -605,7 +605,7 @@ def test_fourteen_day_chain_requires_current_evidence_and_stops_after_resolution
 
 
 def test_api_profile_budget_is_shared_across_days_and_cache_hits_do_not_consume_it(tmp_path, monkeypatch):
-    path, vault = setup(tmp_path, genai_profile="local")
+    path, note_folder = setup(tmp_path, genai_profile="local")
     doc = yaml.safe_load(path.read_text(encoding="utf-8"))
     doc["genai_profiles"] = {"local": {"provider": "ollama", "model": "test-model", "limits": {"max_calls": 1}}}
     path.write_text(yaml.safe_dump(doc), encoding="utf-8")
@@ -614,10 +614,10 @@ def test_api_profile_budget_is_shared_across_days_and_cache_hits_do_not_consume_
     calls = offline(monkeypatch)
     first = build_ai_dailies(config, end=DAY, days=2, dry_run=False, now=NOW)
     assert first["modelCalls"] == 1 and len(calls) == 1 and not first["complete"]
-    assert "max_calls" in first["days"][1]["reason"] and not (vault / NOTE).exists()
+    assert "max_calls" in first["days"][1]["reason"] and not (note_folder / NOTE).exists()
     assert first["usage"]["inputTokens"] == 10
     again = build_ai_dailies(config, end=DAY, days=2, dry_run=False, now=NOW)
-    assert again["complete"] and again["cacheHits"] == 1 and again["modelCalls"] == 1 and (vault / NOTE).is_file()
+    assert again["complete"] and again["cacheHits"] == 1 and again["modelCalls"] == 1 and (note_folder / NOTE).is_file()
 
 
 def test_codex_review_regressions(tmp_path, monkeypatch):
@@ -641,15 +641,15 @@ def test_codex_review_regressions(tmp_path, monkeypatch):
     assert f"Claude Code {S1}" in line and f"Codex {S2}" in line
 
     # P3: Only candidate/tendency titles in the memory index are read.
-    path, vault = setup(tmp_path)
+    path, note_folder = setup(tmp_path)
     doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-    doc["vault"]["ai_memories"] = {"dir": "memories"}
+    doc["notes"]["ai_memories"] = {"dir": "memories"}
     path.write_text(yaml.safe_dump(doc), encoding="utf-8")
-    dream = vault / "memories/AI Memory Index.md"
+    dream = note_folder / "memories/AI Memory Index.md"
     dream.parent.mkdir(parents=True)
     dream.write_text("## tendency\n- [[ref|AGENTS.mdに事前確認手順を足す]] 内容（2026-W44）\n", encoding="utf-8")
     config = load_app_config(explicit_path=path, cwd=tmp_path)
-    assert "AGENTS.mdに事前確認手順を足す" in dream_headings(config.vault, DAY)
+    assert "AGENTS.mdに事前確認手順を足す" in dream_headings(config.notes, DAY)
 
     # P2: Failed regeneration preserves persisted metrics and passes existing note to next day.
     day1 = DAY - timedelta(days=1)
@@ -688,7 +688,7 @@ def test_codex_review_regressions(tmp_path, monkeypatch):
 def test_same_repo_name_different_cwd_not_merged_and_actions_scoped_by_group(tmp_path, monkeypatch):
     from test_ai_dailies import result, use
 
-    path, vault = setup(tmp_path)
+    path, note_folder = setup(tmp_path)
     # Same folder basename `app`, different parent directories and no shared Action: do not merge.
     write_transcript(
         tmp_path, S1, [record("user", "Work A の調査 " * 40, S1, "C:/workspace-a/app", "2026-11-04T01:00:00Z")]
@@ -719,9 +719,9 @@ def test_same_repo_name_different_cwd_not_merged_and_actions_scoped_by_group(tmp
 
 
 def test_truncated_append_only_marks_actually_appended_sessions_as_covered(tmp_path, monkeypatch):
-    path, vault = setup(tmp_path, max_output_chars=260)
+    path, note_folder = setup(tmp_path, max_output_chars=260)
     config = load_app_config(explicit_path=path, cwd=tmp_path)
-    note = vault / NOTE
+    note = note_folder / NOTE
     note.parent.mkdir(parents=True)
     # Person-edited note with room for only one appended line.
     note.write_text(
@@ -770,7 +770,7 @@ def test_prefixed_env_api_keys_are_redacted_without_masking_env_var_name():
 
 
 def test_kept_rerun_preserves_previously_confirmed_non_regex_correction(tmp_path, monkeypatch):
-    path, vault = setup(tmp_path)
+    path, note_folder = setup(tmp_path)
     write_transcript(tmp_path, S1, [
         record("user", "表の並びを確認して", S1, "C:/demo", "2026-11-04T01:00:00Z"),
         record("assistant", "名前順で整理します", S1, "C:/demo", "2026-11-04T01:01:00Z"),
@@ -794,7 +794,7 @@ def test_kept_rerun_preserves_previously_confirmed_non_regex_correction(tmp_path
     assert list(first_metrics["correctionChecks"].values()) == [True]
 
     # User edits the diary; rerun with no new conversations returns `kept` without re-extracting.
-    note = vault / NOTE
+    note = note_folder / NOTE
     note.write_text(note.read_text(encoding="utf-8") + "\n本人の追記\n", encoding="utf-8")
     old = (NOW - timedelta(hours=2)).timestamp()
     os.utime(note, (old, old))
@@ -807,7 +807,7 @@ def test_kept_rerun_preserves_previously_confirmed_non_regex_correction(tmp_path
 
 
 def test_changelog_only_day_allows_statistics_only_diary_but_rejects_unexplained_empty(tmp_path, monkeypatch):
-    path, vault = setup(tmp_path)
+    path, note_folder = setup(tmp_path)
     write_transcript(tmp_path, S1, [
         record("user", "リリース完了報告だけ確認した", S1, "C:/demo", "2026-11-04T01:00:00Z"),
     ])
@@ -852,9 +852,9 @@ def test_changelog_only_day_allows_statistics_only_diary_but_rejects_unexplained
 
 
 def test_multiday_run_keeps_saved_previous_note_when_previous_day_has_no_conversations(tmp_path, monkeypatch):
-    path, vault = setup(tmp_path)
-    # Day 1 (2026-11-03) has a saved Vault note with a carryover, but no conversations in input.
-    prev_note = vault / "ai-dailies/2026/20261103 AI.md"
+    path, note_folder = setup(tmp_path)
+    # Day 1 (2026-11-03) has a saved diary with a carryover, but no conversations in input.
+    prev_note = note_folder / "ai-dailies/2026/20261103 AI.md"
     prev_note.parent.mkdir(parents=True, exist_ok=True)
     prev_note.write_text(
         "## 持ち越し\n\n- 前日の未完了タスクを確認する（Claude Code prev-1）\n",
@@ -874,17 +874,17 @@ def test_multiday_run_keeps_saved_previous_note_when_previous_day_has_no_convers
 
 
 def test_retroactive_diary_excludes_same_week_dreams_and_future_action_logs(tmp_path, monkeypatch):
-    path, vault = setup(tmp_path)
+    path, note_folder = setup(tmp_path)
     doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-    doc["vault"]["ai_memories"] = {"dir": "memories"}
+    doc["notes"]["ai_memories"] = {"dir": "memories"}
     path.write_text(yaml.safe_dump(doc), encoding="utf-8")
-    dreams = vault / "ai-dreams/2026"
+    dreams = note_folder / "ai-dreams/2026"
     dreams.mkdir(parents=True)
     # DAY is 2026-11-04 (Wednesday of 2026-W45). W44 closed 2026-11-01; W45 closes 2026-11-08.
-    (vault / "memories").mkdir()
-    (vault / "memories/AI Memory Index.md").write_text(
+    (note_folder / "memories").mkdir()
+    (note_folder / "memories/AI Memory Index.md").write_text(
         "## candidate\n- [[a|候補44]] 概要（2026-W44）\n- [[b|候補45]] 概要（2026-W45）\n", encoding="utf-8")
-    action = vault / "notes/actions/2026" / f"{ACTION}.md"
+    action = note_folder / "notes/actions/2026" / f"{ACTION}.md"
     with action.open("a", encoding="utf-8") as f:
         f.write(
             "## Log\n"
@@ -935,7 +935,7 @@ def test_review3_regressions(tmp_path, monkeypatch):
     assert parent in rendered and child not in rendered
 
     # P2: Non-confirmed correction claim in trouble section & whitespace-collapsed userQuote are rejected.
-    path, vault = setup(tmp_path)
+    path, note_folder = setup(tmp_path)
     write_transcript(tmp_path, S1, [
         record("user", "行1の前提。\n\n行2で基準を明示した", S1, "C:/demo", "2026-11-04T01:00:00Z"),
         record("assistant", "承知しました", S1, "C:/demo", "2026-11-04T01:01:00Z"),
@@ -964,7 +964,7 @@ def test_review3_regressions(tmp_path, monkeypatch):
 
 
 def test_appended_session_hash_change_reevaluates_and_keeps_confirmed_correction(tmp_path, monkeypatch):
-    path, vault = setup(tmp_path)
+    path, note_folder = setup(tmp_path)
     turns = [
         record("user", "表の並びを確認して", S1, "C:/demo", "2026-11-04T01:00:00Z"),
         record("assistant", "名前順で整理します", S1, "C:/demo", "2026-11-04T01:01:00Z"),
@@ -984,7 +984,7 @@ def test_appended_session_hash_change_reevaluates_and_keeps_confirmed_correction
     old_eid = next(iter(read(first["days"][0]["metricsPath"])["correctionChecks"]))
 
     # User edits diary, and the same session file receives an additional turn on the next day (hash changes).
-    note = vault / NOTE
+    note = note_folder / NOTE
     note.write_text(note.read_text(encoding="utf-8") + "\n本人の追記\n", encoding="utf-8")
     old_ts = (NOW - timedelta(hours=2)).timestamp()
     os.utime(note, (old_ts, old_ts))
@@ -1018,10 +1018,10 @@ def test_single_day_undated_assistant_message_supplies_evidence(tmp_path, monkey
 def test_per_agent_dailies_split_files_profiles_and_carryover_chains(tmp_path, monkeypatch):
     from tkn_genai_chat_note.runtime import PipelineError
 
-    path, vault = setup(tmp_path)
+    path, note_folder = setup(tmp_path)
     doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-    doc["schema_version"] = "12.3.0"
-    doc["vault"]["ai_dailies"] = {
+    doc["schema_version"] = "13.0.0"
+    doc["notes"]["ai_dailies"] = {
         "dir": "ai-dailies/{date:%Y}",
         "filename": "{date:%Y%m%d} {agent}.md",
     }
@@ -1076,7 +1076,7 @@ def test_per_agent_dailies_split_files_profiles_and_carryover_chains(tmp_path, m
     # Separate files and agent frontmatter.
     for day_str, label in (("20261103", "Codex"), ("20261103", "Claude Code"),
                            ("20261104", "Codex"), ("20261104", "Claude Code")):
-        note_path = vault / "ai-dailies/2026" / f"{day_str} {label}.md"
+        note_path = note_folder / "ai-dailies/2026" / f"{day_str} {label}.md"
         assert note_path.is_file()
         head = yaml.safe_load(note_path.read_text(encoding="utf-8").split("\n---\n", 1)[0][4:])
         assert head["title"] == f"{day_str} {label}"

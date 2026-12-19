@@ -1,7 +1,7 @@
-"""Read Action notes straight from the Vault's Markdown (design 3.6); never writes.
+"""Read Action notes straight from Markdown (design 3.6); never writes.
 
 Frontmatter keys, statuses, the Notes heading and the record-line format come from
-`vault.actions` settings, so another Vault layout only needs another configuration.
+`notes.actions` settings, so another layout only needs another configuration.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import yaml
 
 from .digests import UUID
 from .path_text import PathText
-from .process_settings import VaultSettings
+from .process_settings import NotesSettings
 from .runtime import PipelineError
 
 HEADING = re.compile(r"^(#{1,6})\s+")
@@ -29,7 +29,7 @@ INLINE_DATE = re.compile(r"^\s*[-*]\s+(\d{4}-\d{2}-\d{2})(?:\b|[:：]|\s|$)")
 @dataclass
 class ActionNote:
     path: Path
-    relative_path: str  # relative to vault.root, `/` separated, as written in the Vault
+    relative_path: str  # note key, absolute outside notes.root
     stem: str
     id: str | None
     title: str
@@ -111,7 +111,7 @@ def _local_date(value: Any, utc_offset_minutes: int) -> date | None:
 
 
 def notes_lines(body: str, heading: re.Pattern[str]) -> list[str]:
-    """Lines of every section that holds record lines (Notes, and Log since the Vault's 2026-11-13 rule).
+    """Lines of every section that holds record lines (Notes, and Log since the 2026-11-13 rule).
 
     Each section runs from a heading that matches `heading` to the next heading of the same or higher
     level; that next heading may start another such section. The sections' lines are returned in order.
@@ -212,19 +212,20 @@ def cited_sessions(lines: list[str], record: re.Pattern[str], same: list[str]) -
     return found, count
 
 
-def load_actions(vault: VaultSettings, paths: PathText, utc_offset_minutes: int) -> tuple[list[ActionNote], list[str]]:
-    if vault.root is None:
-        raise PipelineError("vault.root is not configured; set the Vault folder and vault.actions.dir")
-    if not vault.root.is_dir():
-        # Without this, a mistyped root would be created when the first diary is written.
-        raise PipelineError(f"Vault folder not found: {vault.root} (vault.root)")
-    actions_root = vault.actions_root
+def load_actions(
+    locations: NotesSettings, paths: PathText, utc_offset_minutes: int,
+) -> tuple[list[ActionNote], list[str]]:
+    locations.check_root()
+    actions_root = locations.actions_root
     if actions_root is None:
-        return [], []  # vault.actions.dir: null
+        return [], []  # notes.actions.dir: null
     if not actions_root.is_dir():
-        raise PipelineError(f"Action folder not found: {actions_root} (vault.root + vault.actions.dir); "
-                            "correct the setting, or set vault.actions.dir: null when the Vault has no Action notes")
-    settings = vault.actions
+        raise PipelineError(f"Action folder not found: {actions_root} (notes.actions.dir); "
+                            "correct the setting, or set notes.actions.dir: null to disable Action notes")
+    if locations.key(actions_root) == ".":
+        raise PipelineError("notes.actions.dir is notes.root itself; use a folder below it, "
+                            "or omit notes.root and write absolute paths")
+    settings = locations.actions
     keys = settings.frontmatter
     heading = re.compile(settings.sections.notes)
     goal = re.compile(settings.sections.goal)
@@ -233,12 +234,19 @@ def load_actions(vault: VaultSettings, paths: PathText, utc_offset_minutes: int)
     closed = {value.casefold() for value in settings.statuses.closed}
     notes: list[ActionNote] = []
     issues: list[str] = []
+    prefix = Path(locations.key(actions_root))
+    physical = actions_root.resolve()
     for folder, directories, files in os.walk(actions_root):
+        if not Path(folder).resolve().is_relative_to(physical):
+            directories.clear()
+            continue
         directories[:] = sorted(name for name in directories if not name.startswith("."))
         for name in sorted(files):
             if not name.casefold().endswith(".md"):
                 continue
             path = Path(folder) / name
+            if path.is_symlink() and not path.resolve().is_relative_to(physical):
+                continue
             try:
                 text = path.read_text(encoding="utf-8-sig")
             except (OSError, UnicodeDecodeError) as exc:
@@ -251,7 +259,7 @@ def load_actions(vault: VaultSettings, paths: PathText, utc_offset_minutes: int)
 
             status = str(value(keys.status) or "").strip()
             stem = path.stem
-            relative = path.relative_to(vault.root).as_posix()
+            relative = (prefix / path.relative_to(actions_root)).as_posix()
             lines = notes_lines(body, heading)
             dated = _dated_notes(body, heading, record)
             session_ids, count = cited_sessions(lines, record, settings.same_evidence)

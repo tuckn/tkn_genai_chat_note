@@ -63,7 +63,7 @@ def without_location(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_app_mode_reads_the_application_folders_only(tmp_path: Path) -> None:
-    path, _vault_root, archives = configure(tmp_path)
+    path, _notes_root, archives = configure(tmp_path)
     _result, archived = run(path, tmp_path)
     apps = [mirror(archives[0], tmp_path / "apps" / "claude"), mirror(archives[1], tmp_path / "apps" / "codex")]
     rewrite(path, chat_sources=sources({"mode": "app", "root": str(apps[0])}, {"root": str(apps[1])}))
@@ -83,7 +83,7 @@ def test_app_mode_reads_the_application_folders_only(tmp_path: Path) -> None:
 
 
 def test_evidence_ids_follow_the_decoded_content(tmp_path: Path) -> None:
-    path, _vault_root, archives = configure(tmp_path)
+    path, _notes_root, archives = configure(tmp_path)
     _result, archived = run(path, tmp_path)
     app = mirror(archives[1], tmp_path / "apps" / "codex", decode=True)  # `.jsonl`, not `.jsonl.zst`.
     assert (app / ROLLOUT[: -len(".zst")]).is_file() and not (app / ROLLOUT).exists()
@@ -100,7 +100,7 @@ def test_evidence_ids_follow_the_decoded_content(tmp_path: Path) -> None:
 
 
 def test_auto_prefers_the_application_folder_and_fills_in_from_the_archive(tmp_path: Path) -> None:
-    path, _vault_root, archives = configure(tmp_path)
+    path, _notes_root, archives = configure(tmp_path)
     cwd = "C:\\path\\to\\other-repo"
     claude_app = tmp_path / "apps" / "claude"
     folder = claude_app / "projects" / "C--work"
@@ -135,7 +135,7 @@ def test_auto_prefers_the_application_folder_and_fills_in_from_the_archive(tmp_p
 
 
 def test_auto_without_the_application_folder_reads_the_archive(tmp_path: Path) -> None:
-    path, _vault_root, archives = configure(tmp_path)
+    path, _notes_root, archives = configure(tmp_path)
     missing = tmp_path / "apps" / "missing"
     rewrite(path, chat_sources=sources(
         {"mode": "auto", "root": str(missing), "archive": str(archives[0])},
@@ -156,7 +156,7 @@ def test_auto_without_the_application_folder_reads_the_archive(tmp_path: Path) -
 def test_auto_warns_when_the_archive_cannot_be_read(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], command: list[str], quiet: bool,
 ) -> None:
-    path, _vault_root, archives = configure(tmp_path)
+    path, _notes_root, archives = configure(tmp_path)
     app = mirror(archives[0], tmp_path / "apps" / "claude")
     codex_app = mirror(archives[1], tmp_path / "apps" / "codex")
     moved = tmp_path / "moved-archive"
@@ -177,7 +177,7 @@ def test_auto_warns_when_the_archive_cannot_be_read(
 
 
 def test_archive_warnings_cover_a_skipped_source_and_stay_empty_otherwise(tmp_path: Path) -> None:
-    path, _vault_root, archives = configure(tmp_path)
+    path, _notes_root, archives = configure(tmp_path)
     assert run(path, tmp_path)[0]["warnings"] == []
     rewrite(path, chat_sources=sources({"mode": "archive", "archive": str(archives[0])},
                                        {"mode": "archive", "archive": str(tmp_path / "moved")}))
@@ -187,7 +187,7 @@ def test_archive_warnings_cover_a_skipped_source_and_stay_empty_otherwise(tmp_pa
 
 
 def test_app_mode_without_the_folder_skips_the_source(tmp_path: Path) -> None:
-    path, _vault_root, archives = configure(tmp_path)
+    path, _notes_root, archives = configure(tmp_path)
     rewrite(path, chat_sources=sources({"mode": "archive", "archive": str(archives[0])},
                                        {"root": str(tmp_path / "apps" / "missing")}))
     result, _rows = run(path, tmp_path)
@@ -200,7 +200,7 @@ def cache_files(root: Path) -> list[Path]:
 
 
 def test_digests_are_a_cache_rebuilt_when_content_or_settings_change(tmp_path: Path) -> None:
-    path, _vault_root, archives = configure(tmp_path)
+    path, _notes_root, archives = configure(tmp_path)
     app = mirror(archives[0], tmp_path / "apps" / "claude")
     rewrite(path, chat_sources=sources({"mode": "app", "root": str(app)},
                                        {"mode": "archive", "archive": str(archives[1])}))
@@ -210,7 +210,7 @@ def test_digests_are_a_cache_rebuilt_when_content_or_settings_change(tmp_path: P
     assert len(files) == 7 and {p.parent.name for p in files} == {"pc-claude", "pc-codex"}
     assert not (tmp_path / "work" / "data" / "digests").exists()
     digest = json.loads(files[0].read_text(encoding="utf-8"))
-    assert digest["schemaVersion"] == "2.5.0" and set(digest["file"]) == {
+    assert digest["schemaVersion"] == "3.0.0" and set(digest["file"]) == {
         "app", "sourceId", "relativePath", "contentSha256", "lineCount"}
 
     second, _rows = run(path, tmp_path)
@@ -219,7 +219,7 @@ def test_digests_are_a_cache_rebuilt_when_content_or_settings_change(tmp_path: P
     files[0].write_text(json.dumps({**digest, "schemaVersion": "2.3.0"}), encoding="utf-8")
     upgraded, _rows = run(path, tmp_path)
     assert upgraded["digests"] == {"built": 1, "cached": 6}
-    assert json.loads(files[0].read_text(encoding="utf-8"))["schemaVersion"] == "2.5.0"
+    assert json.loads(files[0].read_text(encoding="utf-8"))["schemaVersion"] == "3.0.0"
 
     transcript = app / "projects" / "C--work" / f"{S2}.jsonl"
     transcript.write_bytes(transcript.read_bytes() + lines(
@@ -234,7 +234,7 @@ def test_digests_are_a_cache_rebuilt_when_content_or_settings_change(tmp_path: P
 
 
 def test_cache_false_keeps_no_digest_files(tmp_path: Path) -> None:
-    path, _vault_root, _archives = configure(tmp_path, digests={"cache": False})
+    path, _notes_root, _archives = configure(tmp_path, digests={"cache": False})
     first, _rows = run(path, tmp_path)
     second, _rows = run(path, tmp_path)
     assert first["digests"] == second["digests"] == {"built": 7}
@@ -243,7 +243,7 @@ def test_cache_false_keeps_no_digest_files(tmp_path: Path) -> None:
 
 
 def test_same_content_in_two_files_is_digested_once(tmp_path: Path) -> None:
-    path, _vault_root, archives = configure(tmp_path)
+    path, _notes_root, archives = configure(tmp_path)
     view = ArchiveView(archives[1])
     version = view.latest(ROLLOUT)
     assert version is not None
@@ -259,7 +259,7 @@ def test_same_content_in_two_files_is_digested_once(tmp_path: Path) -> None:
 
 
 def test_work_folders_must_not_overlap_an_application_folder(tmp_path: Path) -> None:
-    path, _vault_root, archives = configure(tmp_path)
+    path, _notes_root, archives = configure(tmp_path)
     app = mirror(archives[0], tmp_path / "apps" / "claude")
     rewrite(path, chat_sources=sources({"root": str(app)}, {"mode": "archive", "archive": str(archives[1])}),
             cache_root=str(app / "cache"))
@@ -280,14 +280,14 @@ def test_work_folders_must_not_overlap_an_application_folder(tmp_path: Path) -> 
 ])
 def test_invalid_chat_sources_are_rejected(tmp_path: Path, entries: dict[str, Any], message: str) -> None:
     path = tmp_path / "config.yaml"
-    path.write_text(yaml.safe_dump({"schema_version": "12.0.0", "chat_sources": entries}), encoding="utf-8")
+    path.write_text(yaml.safe_dump({"schema_version": "13.0.0", "chat_sources": entries}), encoding="utf-8")
     with pytest.raises(PipelineError, match=message):
         load_app_config(explicit_path=path, cwd=tmp_path)
 
 
 def test_chat_source_defaults(tmp_path: Path) -> None:
     path = tmp_path / "config.yaml"
-    path.write_text(yaml.safe_dump({"schema_version": "12.0.0", "chat_sources": {
+    path.write_text(yaml.safe_dump({"schema_version": "13.0.0", "chat_sources": {
         "codex": {"app": "codex", "source_id": "pc"},
         "claude": {"app": "claude-code", "source_id": "pc", "root": "apps/claude"},
         "archived": {"app": "codex", "source_id": "other", "mode": "archive", "archive": "archives/codex"},
@@ -301,14 +301,14 @@ def test_chat_source_defaults(tmp_path: Path) -> None:
 
 
 def test_no_chat_sources_is_an_error(tmp_path: Path) -> None:
-    path, _vault_root, _archives = configure(tmp_path)
+    path, _notes_root, _archives = configure(tmp_path)
     rewrite(path, chat_sources={})
     with pytest.raises(PipelineError, match="no chat_sources"):
         run(path, tmp_path)
 
 
 def test_a_truncated_compressed_file_is_reported_unreadable(tmp_path: Path) -> None:
-    path, _vault_root, archives = configure(tmp_path)
+    path, _notes_root, archives = configure(tmp_path)
     app = mirror(archives[1], tmp_path / "apps" / "codex")
     rollout = app / ROLLOUT
     rollout.write_bytes(zstandard.ZstdCompressor().compress(b'{"type": "session_meta"}\n' * 50)[:-6])
@@ -324,7 +324,7 @@ def test_a_truncated_compressed_file_is_reported_unreadable(tmp_path: Path) -> N
     {"mode": "app", "root": "APP", "enabled": False},  # A disabled entry still names a protected folder.
 ])
 def test_every_configured_location_is_protected(tmp_path: Path, entry: dict[str, Any]) -> None:
-    path, _vault_root, archives = configure(tmp_path)
+    path, _notes_root, archives = configure(tmp_path)
     app = mirror(archives[0], tmp_path / "apps" / "claude")
     places = {"APP": str(app), "ARCHIVE": str(archives[0]), "OTHER": str(tmp_path / "apps" / "other")}
     claude_settings = {key: places.get(value, value) if isinstance(value, str) else value
@@ -338,7 +338,7 @@ def test_every_configured_location_is_protected(tmp_path: Path, entry: dict[str,
 
 
 def test_auto_prefers_the_application_copy_after_the_project_folder_changed(tmp_path: Path) -> None:
-    path, _vault_root, archives = configure(tmp_path)
+    path, _notes_root, archives = configure(tmp_path)
     cwd = "C:\\path\\to\\renamed-repo"
     # The archive kept a longer copy under the old project folder; the application now keeps the
     # session under a new folder (for example after the working folder was renamed).
@@ -366,7 +366,7 @@ def test_auto_prefers_the_application_copy_after_the_project_folder_changed(tmp_
 
 
 def test_a_codex_digest_is_rebuilt_when_the_thread_name_differs(tmp_path: Path) -> None:
-    path, _vault_root, archives = configure(tmp_path)
+    path, _notes_root, archives = configure(tmp_path)
     first, rows = run(path, tmp_path)  # Warm the cache from the archive.
     assert rows[THREAD]["title"] == "Check the importer"
     app = mirror(archives[1], tmp_path / "apps" / "codex")

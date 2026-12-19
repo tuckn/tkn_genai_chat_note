@@ -209,7 +209,8 @@ def validate(
                 elif kind == "self_note" and target not in {n["path"] for n in catalog["selfNotes"]}:
                     target = ""
                 elif kind == "instruction" and not (target in catalog["instructionFiles"]
-                                                    or instruction(target, config.vault.instruction_files)):
+                                                    or (config.notes.root and instruction(
+                                                        target, config.notes.instruction_files))):
                     target = ""
                 if (not portable_target(target) or plain(target) != target or re.search(r"[\[\]]", target)
                         or re.search(r"\bP-\d{8}-\d{2,}\b|\[![^\]]+\]", target + text)):

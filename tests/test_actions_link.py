@@ -1,4 +1,4 @@
-"""`actions link --dry-run` on synthetic archives and a synthetic Vault: clues A-D, nothing written."""
+"""`actions link --dry-run` on synthetic archives and a synthetic notes folder: clues A-D, nothing written."""
 
 from __future__ import annotations
 
@@ -39,8 +39,8 @@ def action(folder: Path, stem: str, status: str, *, notes: str = "", aliases: li
     return path
 
 
-def vault(root: Path) -> Path:
-    folder = root / "vault" / "notes" / "actions" / "2026"
+def setup_notes(root: Path) -> Path:
+    folder = root / "notes" / "notes" / "actions" / "2026"
     folder.mkdir(parents=True)
     action(folder, A1, "InProgress")
     action(folder, A2, "Completed", notes=f"- 2026-10-20 決定（本人）：Keep it. 根拠：Claude Code {S2}\n"
@@ -48,7 +48,7 @@ def vault(root: Path) -> Path:
     action(folder, A3, "NotStarted")
     action(folder, A4, "InProgress", aliases=["trip plan"])
     (folder.parent / "inbox.md").write_text("---\ntype: action\nstatus:\n---\n# Inbox\n", encoding="utf-8")
-    return root / "vault"
+    return root / "notes"
 
 
 def claude(kind: str, content: Any, session: str, cwd: str, when: str, **fields: Any) -> dict[str, Any]:
@@ -60,32 +60,32 @@ def lines(*records: dict[str, Any]) -> bytes:
     return "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records).encode()
 
 
-def claude_archive(root: Path, vault_root: Path) -> Path:
+def claude_archive(root: Path, notes_root: Path) -> Path:
     archive = root / "archives" / "claude"
     write_marker(archive, "pc-claude", profile="claude-code", software="Claude Code")
     run = ArchiveRun(archive, "pc-claude", "20261105T020000+0900", "2026-11-05T02:00:00+09:00")
-    note = vault_root / "notes" / "actions" / "2026" / f"{A1}.md"
+    note = notes_root / "notes" / "actions" / "2026" / f"{A1}.md"
     s1 = lines(
-        claude("user", "Task text from another session", S1, str(vault_root), "2026-11-04T00:00:00Z",
+        claude("user", "Task text from another session", S1, str(notes_root), "2026-11-04T00:00:00Z",
                turnOrigin="sdk"),
-        claude("user", "Please update the importer note", S1, str(vault_root), "2026-11-04T00:01:00Z",
+        claude("user", "Please update the importer note", S1, str(notes_root), "2026-11-04T00:01:00Z",
                turnOrigin="human"),
         claude("assistant", [{"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": str(note)}},
                              {"type": "tool_use", "id": "t2", "name": "Edit",
                               "input": {"file_path": str(note), "old_string": "a", "new_string": "b"}}],
-               S1, str(vault_root), "2026-11-04T00:02:00Z"),
+               S1, str(notes_root), "2026-11-04T00:02:00Z"),
         claude("user", [{"type": "tool_result", "tool_use_id": "t1", "content": "text"},
                         {"type": "tool_result", "tool_use_id": "t2", "content": "ok"}],
-               S1, str(vault_root), "2026-11-04T00:03:00Z"),
-        claude("assistant", [{"type": "text", "text": "Updated the note."}], S1, str(vault_root),
+               S1, str(notes_root), "2026-11-04T00:03:00Z"),
+        claude("assistant", [{"type": "text", "text": "Updated the note."}], S1, str(notes_root),
                "2026-11-04T00:04:00Z"),
         {"type": "custom-title", "sessionId": S1, "customTitle": "Update the importer"},
     )
-    trip = vault_root / "notes" / "actions" / "2026" / f"{A4}.md"
+    trip = notes_root / "notes" / "actions" / "2026" / f"{A4}.md"
     subagent = lines(
-        claude("user", "Find the trip note", S1, str(vault_root), "2026-11-04T00:02:20Z", isSidechain=True),
+        claude("user", "Find the trip note", S1, str(notes_root), "2026-11-04T00:02:20Z", isSidechain=True),
         claude("assistant", [{"type": "tool_use", "id": "s1", "name": "Read", "input": {"file_path": str(trip)}}],
-               S1, str(vault_root), "2026-11-04T00:02:30Z", isSidechain=True),
+               S1, str(notes_root), "2026-11-04T00:02:30Z", isSidechain=True),
     )
     s2 = lines(claude("user", "Fix the build", S2, "C:\\path\\to\\other-repo", "2026-11-03T00:00:00Z",
                       turnOrigin="human"))
@@ -98,7 +98,7 @@ def claude_archive(root: Path, vault_root: Path) -> Path:
         claude("user", f"About [[{A4}]]: book the hotel", S4, "C:\\path\\to\\elsewhere", "2026-11-01T00:01:00Z",
                turnOrigin="human"),
     )
-    s0 = lines(claude("user", f"Old talk about [[{A1}]]", S0, str(vault_root), "2026-09-01T00:00:00Z"))
+    s0 = lines(claude("user", f"Old talk about [[{A1}]]", S0, str(notes_root), "2026-09-01T00:00:00Z"))
     for session, data in ((S1, s1), (S2, s2), (S3, s3), (S4, s4), (S0, s0)):
         run.version(f"projects/C--work/{session}.jsonl", data)
     run.version(f"projects/C--work/{S1}/subagents/agent-a1.jsonl", subagent)
@@ -111,11 +111,11 @@ def codex_archive(root: Path) -> Path:
     archive = root / "archives" / "codex"
     write_marker(archive, "pc-codex")
     run = ArchiveRun(archive, "pc-codex", "20261105T020000+0900", "2026-11-05T02:00:00+09:00")
-    alias_note = f"X:\\elsewhere\\vault\\notes\\actions\\2026\\{A1}.md"
+    alias_note = f"X:\\elsewhere\\notes\\notes\\actions\\2026\\{A1}.md"
     rollout = lines(
         {"type": "session_meta", "timestamp": "2026-11-03T00:00:00Z",
-         "payload": {"id": THREAD, "timestamp": "2026-11-03T00:00:00Z", "cwd": "X:\\elsewhere\\vault"}},
-        {"type": "turn_context", "payload": {"turn_id": "t1", "cwd": "X:\\elsewhere\\vault"}},
+         "payload": {"id": THREAD, "timestamp": "2026-11-03T00:00:00Z", "cwd": "X:\\elsewhere\\notes"}},
+        {"type": "turn_context", "payload": {"turn_id": "t1", "cwd": "X:\\elsewhere\\notes"}},
         {"type": "response_item", "timestamp": "2026-11-03T00:00:01Z",
          "payload": {"type": "message", "role": "user",
                      "content": [{"type": "input_text",
@@ -136,34 +136,34 @@ def codex_archive(root: Path) -> Path:
 
 
 def configure(root: Path, **settings: Any) -> tuple[Path, Path, list[Path]]:
-    vault_root = vault(root)
-    archives = [claude_archive(root, vault_root), codex_archive(root)]
+    notes_root = setup_notes(root)
+    archives = [claude_archive(root, notes_root), codex_archive(root)]
     path = root / "config.yaml"
     path.write_text(yaml.safe_dump({
-        "schema_version": "12.0.0",
+        "schema_version": "13.0.0",
         "chat_sources": {
             "claude": {"app": "claude-code", "source_id": "pc-claude", "mode": "archive", "archive": str(archives[0])},
             "codex": {"app": "codex", "source_id": "pc-codex", "mode": "archive", "archive": str(archives[1])},
         },
         "cache_root": str(root / "work" / "cache"),
         "utc_offset_minutes": 540,
-        "path_aliases": [[str(vault_root), "X:/elsewhere/vault"]],
+        "path_aliases": [[str(notes_root), "X:/elsewhere/notes"]],
         "processes": {"data_root": str(root / "work" / "data"), "state_root": str(root / "work" / "state")},
-        "vault": {"root": str(vault_root), "actions": {"dir": "notes/actions"}},
+        "notes": {"root": str(notes_root), "actions": {"dir": "notes/actions"}},
         **settings,
     }), encoding="utf-8")
-    return path, vault_root, archives
+    return path, notes_root, archives
 
 
 def test_link_uses_clues_a_to_d_and_writes_only_its_report(tmp_path: Path) -> None:
-    path, vault_root, archives = configure(tmp_path)
-    before = {folder: tree(folder) for folder in (vault_root, *archives)}
+    path, notes_root, archives = configure(tmp_path)
+    before = {folder: tree(folder) for folder in (notes_root, *archives)}
     config = load_app_config(explicit_path=path, cwd=tmp_path)
 
     result = link_actions(config, dry_run=True, as_of=date(2026, 11, 5))
 
-    assert {folder: tree(folder) for folder in (vault_root, *archives)} == before
-    assert result["vaultWritten"] is False and result["generativeAiUsed"] is False
+    assert {folder: tree(folder) for folder in (notes_root, *archives)} == before
+    assert result["notesWritten"] is False and result["generativeAiUsed"] is False
     assert result["conversationCount"] == 5  # S0 is older than 14 days.
     assert result["notesWithoutStatus"] == 1  # The inbox is not a link target.
     rows = {row["sessionId"]: row for row in json.loads(Path(result["reportJsonPath"]).read_text("utf-8"))[
@@ -185,7 +185,7 @@ def test_link_uses_clues_a_to_d_and_writes_only_its_report(tmp_path: Path) -> No
     assert codex["excludedUserMessages"] == {"codex-app-block": 1}
     assert result["decisions"] == {"linked": 5, "ambiguous": 0, "followup": 0, "unlinked": 0}
     report = Path(result["reportPath"]).read_text(encoding="utf-8")
-    assert f"[[{A1}]]（A(変・読)" in report and "Vaultには書いていない" in report
+    assert f"[[{A1}]]（A(変・読)" in report and "ノートには書いていない" in report
     assert len(Path(result["linksPath"]).read_text(encoding="utf-8").splitlines()) == 5
 
     again = link_actions(config, dry_run=True, as_of=date(2026, 11, 5))
@@ -193,8 +193,8 @@ def test_link_uses_clues_a_to_d_and_writes_only_its_report(tmp_path: Path) -> No
 
 
 def test_several_repository_matches_are_left_for_the_ai_step(tmp_path: Path) -> None:
-    path, vault_root, _archives = configure(tmp_path)
-    folder = vault_root / "notes" / "actions" / "2026"
+    path, notes_root, _archives = configure(tmp_path)
+    folder = notes_root / "notes" / "actions" / "2026"
     action(folder, "20261104 Release tkn_sample", "InProgress")
     config = load_app_config(explicit_path=path, cwd=tmp_path)
     result = link_actions(config, dry_run=True, as_of=date(2026, 11, 5))
@@ -222,15 +222,15 @@ def run_command(session: str, cwd: str, request: str, command: str | None) -> by
 
 
 def test_command_mentions_are_weak_and_finished_repositories_are_follow_ups(tmp_path: Path) -> None:
-    path, vault_root, archives = configure(tmp_path)
-    folder = vault_root / "notes" / "actions" / "2026"
+    path, notes_root, archives = configure(tmp_path)
+    folder = notes_root / "notes" / "actions" / "2026"
     action(folder, "20261001 Ship tkn_tool", "Completed")
     action(folder, "20261002 Fix windows", "Completed")
     dormant = action(folder, "20260901 Dormant tkn_other", "NotStarted", updated="2026-09-01T10:00:00+09:00")
     trip, docs = folder / f"{A4}.md", folder / f"{A3}.md"
     run = ArchiveRun(archives[0], "pc-claude", "20261105T030000+0900", "2026-11-05T03:00:00+09:00")
     conversations = {
-        S5: run_command(S5, str(vault_root), "Commit the notes", f'git add "{trip}" "{dormant}"'),
+        S5: run_command(S5, str(notes_root), "Commit the notes", f'git add "{trip}" "{dormant}"'),
         S6: run_command(S6, "C:\\path\\to\\tkn_tool", "Add a flag", None),
         S7: run_command(S7, "C:\\path\\to\\windows", "Why is it slow", None),
         S8: run_command(S8, "C:\\path\\to\\tkn_sample", "Fix the docs build", f'git add "{docs}"'),
@@ -263,18 +263,18 @@ def test_command_mentions_are_weak_and_finished_repositories_are_follow_ups(tmp_
 
 
 def test_dry_run_is_required_and_work_roots_must_not_overlap(tmp_path: Path) -> None:
-    path, vault_root, _archives = configure(tmp_path)
+    path, notes_root, _archives = configure(tmp_path)
     config = load_app_config(explicit_path=path, cwd=tmp_path)
     with pytest.raises(PipelineError, match="--dry-run"):
         link_actions(config, dry_run=False)
-    config.processes.state_root = vault_root / "state"
+    config.processes.state_root = notes_root / "state"
     with pytest.raises(PipelineError, match="must not overlap"):
         link_actions(config, dry_run=True, as_of=date(2026, 11, 5))
-    assert not (vault_root / "state").exists()
+    assert not (notes_root / "state").exists()
 
 
 def test_cli_reports_counts(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    path, _vault_root, _archives = configure(tmp_path)
+    path, _notes_root, _archives = configure(tmp_path)
     assert main(["--config", str(path), "actions", "link", "--dry-run", "--as-of", "2026-11-05", "--json"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["command"] == "actions link" and result["decisions"]["linked"] == 5
@@ -282,16 +282,16 @@ def test_cli_reports_counts(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
 
 
 def test_work_roots_are_checked_after_resolving_parent_steps(tmp_path: Path) -> None:
-    path, vault_root, _archives = configure(tmp_path)
+    path, notes_root, _archives = configure(tmp_path)
     config = load_app_config(explicit_path=path, cwd=tmp_path)
-    config.processes.data_root = tmp_path / "work" / ".." / "vault" / "cache"
+    config.processes.data_root = tmp_path / "work" / ".." / "notes" / "cache"
     with pytest.raises(PipelineError, match="must not overlap"):
         link_actions(config, dry_run=True, as_of=date(2026, 11, 5))
-    assert not (vault_root / "cache").exists()
+    assert not (notes_root / "cache").exists()
 
 
 def test_archive_of_another_source_is_skipped(tmp_path: Path) -> None:
-    path, _vault_root, archives = configure(tmp_path)
+    path, _notes_root, archives = configure(tmp_path)
     marker = archives[1] / ".tkn-genai-chat-archive.json"
     value = json.loads(marker.read_text(encoding="utf-8"))
     marker.write_text(json.dumps({**value, "sourceId": "../escape"}), encoding="utf-8")
@@ -302,17 +302,17 @@ def test_archive_of_another_source_is_skipped(tmp_path: Path) -> None:
     assert not (tmp_path / "work" / "cache" / "digests" / "codex").exists()
 
 
-def test_short_stems_and_paths_outside_the_vault_are_not_clues(tmp_path: Path) -> None:
-    path, vault_root, archives = configure(tmp_path)
-    action(vault_root / "notes" / "actions" / "2026", "AI", "InProgress")
+def test_short_stems_and_paths_outside_the_notes_are_not_clues(tmp_path: Path) -> None:
+    path, notes_root, archives = configure(tmp_path)
+    action(notes_root / "notes" / "actions" / "2026", "AI", "InProgress")
     run = ArchiveRun(archives[0], "pc-claude", "20261105T030000+0900", "2026-11-05T03:00:00+09:00")
-    other = "C:\\another-vault\\notes\\actions\\2026\\" + A3 + ".md"
+    other = "C:\\another-notes\\notes\\actions\\2026\\" + A3 + ".md"
     session = "55555555-5555-4555-8555-555555555555"
     run.version(f"projects/C--work/{session}.jsonl", lines(
-        claude("user", "I said to run the test", session, str(vault_root), "2026-11-04T01:00:00Z",
+        claude("user", "I said to run the test", session, str(notes_root), "2026-11-04T01:00:00Z",
                turnOrigin="human"),
         claude("assistant", [{"type": "tool_use", "id": "t9", "name": "Read", "input": {"file_path": other}}],
-               session, str(vault_root), "2026-11-04T01:01:00Z"),
+               session, str(notes_root), "2026-11-04T01:01:00Z"),
     ))
     run.commit()
     config = load_app_config(explicit_path=path, cwd=tmp_path)

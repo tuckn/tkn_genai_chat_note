@@ -10,12 +10,12 @@ from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from .action_notes import _frontmatter
 from .ai_daily_text import redact
 from .ai_dream_input import Row
 from .config import AppConfig
 from .memory_sources import _linked, historical_file, scan
 from .path_text import PathText
-from .vault_actions import _frontmatter
 
 
 def _project(path: Path) -> Path | None:

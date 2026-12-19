@@ -7,12 +7,12 @@ import pytest
 from test_ai_dreams import DAY, NEXT, S1, answer
 from test_ai_memories import op, project
 
+from tkn_genai_chat_note.action_notes import _frontmatter
 from tkn_genai_chat_note.ai_daily_generation import DailyProfile
 from tkn_genai_chat_note.ai_dream_generation import DreamContractError, validate
 from tkn_genai_chat_note.ai_dream_inventory import _rank
 from tkn_genai_chat_note.ai_dreams import _brief, body, fit
 from tkn_genai_chat_note.ai_memories import INDEX, MemoryPlan
-from tkn_genai_chat_note.vault_actions import _frontmatter
 
 
 def test_model_grounding_and_classification_contract():

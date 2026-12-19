@@ -1,6 +1,6 @@
 # 生成するノートの仕様
 
-このCLIがVaultに作る3種類のノート（AIの日記、週のノート、記憶と索引）の役割、形、書き換えの決まりをまとめる。ノートを置くVaultの側には、置き場所と、そのVaultだけの決まりを書き、形の説明はこの文書に任せる。
+このCLIが作る3種類のノート（AIの日記、週のノート、記憶と索引）の役割、形、書き換えの決まりをまとめる。フォルダの場所や利用者ごとの決まりは、各自の設定に記す。
 
 - 使い方と設定：[README](../../README.md) の3.2節（AIの日記）と3.7節（週次の振り返り）
 - 項目の順、状態の記録、復旧などの細かい契約：[Data contract](data-contract.md)
@@ -10,10 +10,10 @@
 
 | ノート | `type` | 作るコマンド | 置き場所の設定 | ファイル名の例 |
 | --- | --- | --- | --- | --- |
-| AIの日記 | `aiDaily` | `ai-dailies build`（毎日、前日分） | `vault.ai_dailies` | `20261201 Claude Code.md` |
-| 週のノート | `aiDream` | `ai-dreams build`（週1回、終わった週） | `vault.ai_dreams` | `2026-W49 AI.md` |
-| 記憶 | `aiMemory` | 同上（`vault.ai_memories.dir` があるとき） | `vault.ai_memories` | `20261214T060000+0900_長いファイルの読み方.md` |
-| 記憶の索引 | `aiMemoryIndex` | 同上 | `vault.ai_memories` | `AI Memory Index.md` |
+| AIの日記 | `aiDaily` | `ai-dailies build`（毎日、前日分） | `notes.ai_dailies` | `20261201 Claude Code.md` |
+| 週のノート | `aiDream` | `ai-dreams build`（週1回、終わった週） | `notes.ai_dreams` | `2026-W49 AI.md` |
+| 記憶 | `aiMemory` | 同上（`notes.ai_memories.dir` があるとき） | `notes.ai_memories` | `20261214T060000+0900_長いファイルの読み方.md` |
+| 記憶の索引 | `aiMemoryIndex` | 同上 | `notes.ai_memories` | `AI Memory Index.md` |
 
 ## 共通の決まり
 
@@ -31,7 +31,7 @@
 
 ### ファイル
 
-- `vault.ai_dailies` の `dir` か `filename` に `{agent}` があれば、日付×エージェントごとに1ファイル。なければ日付ごとに1ファイル。エージェント別では、前日からの持ち越しと使うモデルもエージェントごとに分かれる。
+- `notes.ai_dailies` の `dir` か `filename` に `{agent}` があれば、日付×エージェントごとに1ファイル。なければ日付ごとに1ファイル。エージェント別では、前日からの持ち越しと使うモデルもエージェントごとに分かれる。
 - `title` は、ファイル名から拡張子を除いたもの。本人のDailyへのリンク（`[[yyyyMMdd]]` など）が別のノートを指さないよう、本人のDailyとは違う名前にする。
 - 会話のない日と、スラッシュコマンドだけの会話しかない日は作らない。
 
@@ -122,7 +122,7 @@ noteId: "<UUID>"
 | `memoryKind` | 置くもの |
 | --- | --- |
 | `fact` | プロジェクトをまたいで使う事実 |
-| `hypothesis` | 本人についてのAIの未確認の推測。`proposedTarget` に、認められたときの置き場所（設定 `vault.dreams.hypothesis_target`）を書く |
+| `hypothesis` | 本人についてのAIの未確認の推測。`proposedTarget` に、認められたときの置き場所（設定 `notes.dreams.hypothesis_target`）を書く |
 | `tendency` | 繰り返し見える傾向（観察中）。同じファイルのまま候補に変わることがある |
 | `candidate` | 正本（指示書・Skill・本人についてのノート・Action）を変える案。`proposedTarget` に配り先の案を書く |
 

@@ -1,6 +1,6 @@
 # Data contract: chat evidence and calendar reviews
 
-CLI 0.54.0 · config 12.5.0 · storage 5 · catalog/provenance 1.0.0 · Review Note 1.0.0
+CLI 0.54.0 · config 13.0.0 · storage 5 · catalog/provenance 1.0.0 · Review Note 1.0.0
 
 Terminal results follow the [CLI output contract](cli-output.md): copyable
 `key=value` by default, explicit `--json`, independent `--full-output` detail.
@@ -23,7 +23,7 @@ Existing Session Notes are neither read as review inputs nor deleted.
 
 Intelligence candidates and AI behavior improvements remain proposals. Adopted knowledge,
 semantics, rules and Working Context belong to downstream processes. This CLI never
-rewrites a Vault, Skill, memory or AGENTS.md automatically.
+rewrites a notes folder, Skill, memory or AGENTS.md automatically.
 
 `raw ingest` only captures source files. `clone` initializes storage, captures and
 normalizes; `pull` refreshes an initialized store. These commands do not call a model.
@@ -35,9 +35,45 @@ capturing (see [Archive-managed Raw](#archive-managed-raw)) and `raw ingest` is 
 
 ## Note processes (stages 0, 2a and 2b): reading locations, digests, the link report and the AI's diary
 
-`actions link --dry-run` reads conversations where `chat_sources` says and the Vault's Action notes
-(`vault`, read only). It writes only below `processes.state_root` and the digest cache
-`<cache_root>/digests/`; both, and `processes.data_root`, must not overlap the Vault or any folder
+### Note folders and keys
+
+Schema 13 uses `notes`. Each `dir` can be absolute or relative to `notes.root`. The root is
+optional when all locations used by the command are absolute. A null `actions.dir` disables
+Action matching, and a null `dailies.dir` disables links to the person's Daily. Relative
+`dreams.self_notes` and `dreams.reference_files` globs require a root. Instruction files
+are limited to the root and are omitted without one.
+
+A note key uses forward slashes. Paths below the root keep their original relative keys,
+including when configured by absolute path. Other keys are absolute. Both `notes.json` files,
+the weekly write journal, daily metrics and `aiDailies[].path` in weekly records use these
+keys. Changing or removing the root can change keys and leave existing notes unowned
+(`kept`). There is no automatic conversion. Memory ownership remains indexed by note ID.
+WikiLinks outside the root use only the file stem. Ambiguous external diary names in one week
+stop the build. The model sees portable labels for external targets. Local lookups use the
+original paths.
+
+Diary and weekly reports use schemaVersion 2.0.0 and expose `noteKey` on day and week rows
+with a destination. Diary reports keep `notePath` for the absolute path and `notesWritten`
+for the write flag. Metrics, ownership state and weekly records retain their schemas.
+
+Previews use `<run>/notes/<relative-key>` or `<run>/notes/_absolute/<parent-hash>/<filename>`.
+The hash is the first 24 hexadecimal digits of SHA-256 of the UTF-8 POSIX-style parent path,
+including its drive or UNC share. Relative keys starting with `_absolute` or `_relative` gain
+a `_relative/` prefix.
+
+### Conversations and Actions
+
+For an Action folder outside the root, clue A resolves relative tool arguments from the folder
+the tool ran in (the conversation's folder when it was not recorded) and only counts paths inside
+that Action folder. Each `toolEvents` item then has `namesAction`, true when its arguments name an
+Action. `notes.actions.dir` must not be `notes.root` itself.
+Clue D excludes working folders inside any configured fixed note directory in this case.
+When Actions are under the root, relative arguments count only from the root itself and
+clue D excludes the whole root.
+
+`actions link --dry-run` reads conversations where `chat_sources` says and Action notes
+(`notes`, read only). It writes only below `processes.state_root` and the digest cache
+`<cache_root>/digests/`; both, and `processes.data_root`, must not overlap any notes folder or any folder
 named under `chat_sources` (an application's folder or an archive, whatever the entry's mode and even
 when it is disabled). It calls no generative AI.
 
@@ -53,7 +89,7 @@ when it is disabled). It calls no generative AI.
   finished manifests only, the latest version of each relative path, stored and decoded SHA-256
   checked. One `app` and `source_id` pair may appear in one entry only.
 - Session digests: a cache, not data to keep. `<cache_root>/digests/<app>/<source_id>/<key>.json`,
-  one per conversation file (`key` derives from the relative path), schemaVersion 2.5.0. Tool events
+  one per conversation file (`key` derives from the relative path), schemaVersion 3.0.0. Tool events
   include the result's line number when available. Failed tool
   events include `errorSummary`, one redacted diagnostic line of up to 160 characters. `file` holds
   app, sourceId, relativePath, the decoded content's SHA-256 and the line count, and depends only on
@@ -64,7 +100,7 @@ when it is disabled). It calls no generative AI.
   dates, `dayRanges` (local date to the first and last message time of that date), `assistantDates` (local dates
   with an AI message) and `undatedAssistantMessages`, `userRequests` (each with `slashCommand`, true
   for a Claude Code slash command with arguments such as `/model opus`),
-  `excludedUserMessages`, `assistantFinals`, `assistantDayFinals` (additional dated answers on days without a turn final), `toolEvents`, `vaultTouches` and `facts`; `coverage`
+  `excludedUserMessages`, `assistantFinals`, `assistantDayFinals` (additional dated answers on days without a turn final), `toolEvents`, `noteTouches` and `facts`; `coverage`
   counts parser warnings and ignored record types. A Claude Code main transcript leaves out the
   records that carry another session's `sessionId` (copied there when a conversation is forked or
   resumed; that session's own digest holds them) and counts them in `copiedRecords` (`records` and
@@ -80,7 +116,7 @@ when it is disabled). It calls no generative AI.
   from the application's folder can later be deleted or extended there, after which an older ID can
   no longer be checked (`auto` keeps it checkable through the archive).
 - Report: `<state_root>/actions-link/<runId>/report.md` (for people), `report.json` (summary counts,
-  per-conversation rows and per-Action links; schemaVersion 2.0.0: `sources`, `skippedSources`,
+  per-conversation rows and per-Action links; schemaVersion 3.0.0: `notesWritten` is false, `sources`, `skippedSources`,
   `digestCache` and `readFrom` replace `archives` and `skippedArchives`, and each row's `digest`
   names `source`, `location`, `relativePath` and `contentSha256`) and `links.jsonl` (one row per
   conversation with its clues, evidence IDs and decision `linked`, `ambiguous`, `followup` or
@@ -89,10 +125,10 @@ when it is disabled). It calls no generative AI.
   the finished Actions whose repository matched under `finishedActions`.
   `<state_root>/actions-link/last-run.json` names the latest report.
 - The AI's diary (`ai-dailies build`, stage 2b by default, stage 2a with `--no-ai`): one Markdown note per local date
-  (or per local date and agent when `{agent}` is present in `vault.ai_dailies.dir` or `vault.ai_dailies.filename`,
+  (or per local date and agent when `{agent}` is present in `notes.ai_dailies.dir` or `notes.ai_dailies.filename`,
   such as `{date:%Y%m%d} {agent}.md`) at
-  `<vault.root>/<vault.ai_dailies.dir>/<vault.ai_dailies.filename>` (both take `{date:<strftime>}` and
-  optional `{agent}` fields only, stay below `vault.root` and must name a different note for every date and agent), only for a finished
+  `<notes.ai_dailies.dir>/<notes.ai_dailies.filename>` (both take `{date:<strftime>}` and
+  optional `{agent}` fields only and must name a different note for every date and agent), only for a finished
   day with at least one main conversation in which, on that date, the person asked for something or
   the AI wrote or ran something (subagents included). A conversation with only slash commands (with
   or without arguments) or lines the application wrote on that date is left out of that date's note
@@ -102,15 +138,15 @@ when it is disabled). It calls no generative AI.
   the conversation's own transcript. The parent transcript of a subagent is read whatever its
   modification time. Clue D and the follow-up check take the Actions as they were on the
   conversation's local dates: an Action whose earlier of `created` and `started`
-  (`vault.actions.frontmatter.created`, `started`) is after the last date is left out, and one closed now whose `completed` date is on or after the first date
+  (`notes.actions.frontmatter.created`, `started`) is after the last date is left out, and one closed now whose `completed` date is on or after the first date
   counts as in progress (`actions link` takes the Actions as they are now). Neither
   `processes.state_root` nor the digest cache may overlap
   `processes.data_root`.
-  Frontmatter: `type` (`vault.ai_dailies.type`, default `aiDaily`), `schemaVersion`
-  (`vault.ai_dailies.schema_version`, default 1.0.0), `title` (the file name without `.md`),
+  Frontmatter: `type` (`notes.ai_dailies.type`, default `aiDaily`), `schemaVersion`
+  (`notes.ai_dailies.schema_version`, default 1.0.0), `title` (the file name without `.md`),
   `description`, optional `agent` (display name such as `Codex` or `Claude Code` when `{agent}` is used), `actions` (WikiLinks of the linked Actions), `generator` (processor and model in stage 2b, processor alone in stage 2a),
   `reviewStatus: unreviewed`, `created`, `updated`, `noteId`. Body: a link to the person's Daily
-  (`vault.dailies`) when that note exists, then the fixed sections 今日やったこと, うまくいったこと,
+  (`notes.dailies`) when that note exists, then the fixed sections 今日やったこと, うまくいったこと,
   うまくいかなかったこと, 本人から学んだこと and 持ち越し; stage 2a fills the first and the third.
   Stage 2b groups subcalls with their parent work or by folder, verifies evidence aliases, user quotations
   and linked Action stems, and renders complete cited items within 2,000 body characters. It budgets
@@ -189,7 +225,7 @@ when it is disabled). It calls no generative AI.
     in the interval. Other evidenced dates use `changed`. Otherwise use an in-interval mtime.
     Assign deletions and undated deltas to yesterday, bounded below by the previous observation
     date. Merge repeated observations of today and defer publication until the day ends.
-- Diary state and counts: `<state_root>/ai-dailies/notes.json` records, per Vault-relative note path,
+- Diary state and counts: `<state_root>/ai-dailies/notes.json` records, per note key,
   the date, the mode (`built` or `appended`), SHA-256, `noteId`, `created`, `updated` and session IDs
   last written; a note recorded for another date is never replaced. `<data_root>/ai-dailies/metrics/<YYYY>/<YYYY-MM-DD>.json` (schemaVersion 1.0.0) holds the
   day's `totals` and, per conversation, `sessionRef`, `originator`, title, cwd, repo, linked `actions`, `day` counts
@@ -198,10 +234,10 @@ when it is disabled). It calls no generative AI.
   broad scans) and `start` counts on the date the conversation started (the first five lookups and
   their kind, lookups before the first edit or linked Action, and `actionRules`: whether a conversation
   that did work read an Action first, edited one, and is cited by a linked Action's Log or Notes; with
-  `vault.actions.dir: null` these are not evaluated, `work` is false and the totals are 0, and the weekly metrics and signals leave
+  `notes.actions.dir: null` these are not evaluated, `work` is false and the totals are 0, and the weekly metrics and signals leave
   out the Action counts and links that earlier diaries recorded; the diary text itself is read as written). A run
   report goes to `<state_root>/ai-dailies/<runId>/report.json`; `--dry-run` writes the planned notes
-  (below `notes/` at their Vault-relative paths) and counts there only. Model requests, responses
+  (below `notes/` at their preview paths) and counts there only. Model requests, responses
   and validation results are stored by date in the run folder. Counts include confirmed corrections
   and the number still unchecked. Reports include call counts, cache hits, token usage and discarded
   items, evidence, quotes and Actions. Usage journals live under `<state_root>/ai-dailies/usage/<runId>/`.
@@ -222,7 +258,7 @@ when it is disabled). It calls no generative AI.
 ## Weekly reflections and memory notes
 
 The weekly build reads the configured diary paths, weekly metrics, previous record and Action catalog.
-The weekly Markdown location, identity and review metadata follow `vault.ai_dreams`. The three sections
+The weekly Markdown location, identity and review metadata follow `notes.ai_dreams`. The three sections
 are 繰り返したつまずきとその原因, 本人について分かったこと（推測） and 記憶に置いたこと.
 With memory output enabled the third section contains change links and optional inventory counts.
 Without it, the section can contain short observations. A decision does not revise historical weeks.
@@ -230,7 +266,7 @@ Old weekly records with `text`, `candidates` and `proposalId` can still seed the
 
 ### Memory note and decision contract
 
-`vault.ai_memories.dir` is a fixed Vault-relative folder, for example `ai-memories`.
+`notes.ai_memories.dir` is a fixed folder, for example `ai-memories`.
 Each file is named once, using local creation time with the configured offset and a sanitized title,
 for example `20261207T060000+0900_Lookup order.md`. The name is under 200 UTF-8 bytes including
 the extension. The writer replaces Windows-reserved characters, controls and WikiLink delimiters
@@ -287,7 +323,7 @@ noteId: "c8225a62-e2e3-4a30-943d-c14dd3e79327"
 - The person or decision Skill reads the note and checks the sources. Only after confirmation and
   distribution, set `memoryStatus: adopted`, record actual destinations in `appliedTo` (a string
   list) and a quoted ISO 8601 `decidedAt` with offset. Confirmed hypotheses go to
-  the place named by `vault.dreams.hypothesis_target` (default `本人についてのノート`). The CLI writes that
+  the place named by `notes.dreams.hypothesis_target` (default `本人についてのノート`). The CLI writes that
   setting as `proposedTarget`, whatever the model answers.
   For rejection set `memoryStatus: rejected`, `decidedAt` and a short `decisionReason`. Update
   `updated`. Preserve `noteId`, creation time, filename and evidence. `reviewStatus` is independent.
@@ -362,7 +398,7 @@ sum of the two set sizes). The peer must be strictly newer than all copies with 
 and body. Untitled generic project indexes are excluded. The CLI checks a unique absolute Claude
 Code working directory found in the first 64 KiB of project transcripts against the project identifier.
 It never reconstructs a path from that identifier. Only confirmed existing folders qualify for
-`vault.dreams.project_files` (default `[]`). Use forward-slash relative globs such as
+`notes.dreams.project_files` (default `[]`). Use forward-slash relative globs such as
 `["AGENTS.md", "CLAUDE.md", "README.md", "docs/**/*.md"]` only if these Markdown excerpts may go to
 the model. Project-specific evidence IDs can be cited only for that project.
 
@@ -393,15 +429,14 @@ independently; sources are not merged into one calendar note. Review settings be
 `sources.<id>.reviews`. Review outputs are `<data_root>/reviews`; review state is
 `<state_root>/reviews`. Review-specific output roots are not configurable.
 
-Every configuration file states `schema_version: "12.5.0"` (an older minor of schema 12 and a
-newer patch are accepted). Another major or a newer minor stops with an error; older files are not
+Every configuration file states `schema_version: "13.0.0"` (newer patches are accepted). Another major or a newer minor stops with an error; older files are not
 converted. Schema 11 replaces
 `archives` with `chat_sources` and adds `digests`; 11.1 adds `vault.logs` and `vault.ai_logs`; 12
 renames them to `vault.dailies` and `vault.ai_dailies`; 12.1 adds
 `vault.actions.frontmatter.created`, `started` and `completed`. Schema 12.2 adds `processes.ai_dailies`,
 the optional weekly `vault.ai_dreams` location and `vault.actions.sections.goal`. Schema 12.3 adds
 per-agent diary paths and profiles, 12.4 adds weekly reflection settings, and 12.5 adds
-`memory_sources`, `vault.ai_memories`, `vault.dreams.reference_files`, `vault.dreams.project_files` and `processes.ai_dreams.retire_after_weeks`. Versions 12.0 through 12.4 remain readable. Since schema 10, every GenAI connection is
+`memory_sources`, `vault.ai_memories`, `vault.dreams.reference_files`, `vault.dreams.project_files` and `processes.ai_dreams.retire_after_weeks`. Since schema 10, every GenAI connection is
 defined in this file under `genai_profiles` (tkn_genai_bridge profiles plus this application's
 `limits` and Ollama `model_digest`) and `generation.genai_profile` selects the review connection;
 no shared Bridge configuration is read. Only `~/.tkn/genai_chat_note`

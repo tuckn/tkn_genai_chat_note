@@ -189,8 +189,8 @@ def test_config_file_requires_schema_version(tmp_path: Path) -> None:
         ('"9.0.0"', "does not convert older files"),
         ('"10.0.0"', "does not convert older files"),
         ('"11.1.0"', "does not convert older files"),
-        ('"12.6.0"', "unsupported newer configuration schema_version"),
-        ('"13.0.0"', "unsupported newer configuration schema_version"),
+        ('"13.1.0"', "unsupported newer configuration schema_version"),
+        ('"14.0.0"', "unsupported newer configuration schema_version"),
     ],
 )
 def test_unsupported_schema_versions_are_rejected(
@@ -207,13 +207,13 @@ def test_unsupported_schema_versions_are_rejected(
 
 def test_same_major_minor_newer_patch_is_accepted(tmp_path: Path) -> None:
     path = tmp_path / "config.yaml"
-    write_yaml(path, {"schema_version": "12.1.7", "runtime_minutes": 10})
+    write_yaml(path, {"schema_version": "13.0.7", "runtime_minutes": 10})
 
     resolution = resolve_app_config(explicit_path=path, cwd=tmp_path)
 
     assert resolution.config.schema_version == CONFIG_SCHEMA_VERSION
     explicit = resolution.layers[-1]
-    assert explicit["schemaVersion"] == "12.1.7"
+    assert explicit["schemaVersion"] == "13.0.7"
     assert explicit["effectiveSchemaVersion"] == CONFIG_SCHEMA_VERSION
 
 
@@ -470,20 +470,20 @@ def test_old_acquisition_wrappers_are_rejected_in_schema_7(tmp_path: Path, key: 
 def test_per_agent_ai_dailies_template_and_agent_profiles_validation(tmp_path: Path) -> None:
     path = tmp_path / "config.yaml"
     write_yaml(path, {
-        "schema_version": "12.3.0",
+        "schema_version": "13.0.0",
         "processes": {
             "ai_dailies": {
                 "genai_profile": "claude-default",
                 "agent_profiles": {"claude-code": "claude-default", "codex": "codex-default"},
             }
         },
-        "vault": {
+        "notes": {
             "ai_dailies": {"dir": "journals/ai/{date:%Y}", "filename": "{date:%Y%m%d} {agent}.md"},
         },
     })
     config = load_app_config(explicit_path=path, cwd=tmp_path)
-    assert config.vault.ai_dailies.per_agent is True
-    assert config.vault.ai_dailies.relative_path(
+    assert config.notes.ai_dailies.per_agent is True
+    assert config.notes.ai_dailies.relative_path(
         __import__("datetime").date(2026, 12, 1), agent="Claude Code"
     ) == "journals/ai/2026/20261201 Claude Code.md"
     assert config.processes.ai_dailies.agent_profiles == {
@@ -520,11 +520,6 @@ def test_per_agent_ai_dailies_template_and_agent_profiles_validation(tmp_path: P
     assert claude_only.genai_profiles["claude-default"].bridge.cli is not None
     assert claude_only.genai_profiles["claude-default"].bridge.cli.executable == "claude-custom"
 
-    # Earlier schema 12 minors remain readable.
-    for minor in ("12.0.0", "12.1.0", "12.2.0", "12.3.0", "12.4.0"):
-        path.write_text(f'schema_version: "{minor}"\n', encoding="utf-8")
-        assert load_app_config(explicit_path=path, cwd=tmp_path).schema_version == "12.5.0"
-
     # Reject invalid agent key, unknown profile, or format spec on {agent}.
     write_yaml(path, {"processes": {"ai_dailies": {"agent_profiles": {"unknown-ai": "codex-default"}}}})
     with pytest.raises(PipelineError, match="unknown agent"):
@@ -534,11 +529,11 @@ def test_per_agent_ai_dailies_template_and_agent_profiles_validation(tmp_path: P
     with pytest.raises(PipelineError, match="unknown processes.ai_dailies.agent_profiles.codex"):
         load_app_config(explicit_path=path, cwd=tmp_path)
 
-    write_yaml(path, {"vault": {"ai_dailies": {"filename": "{date:%Y%m%d} {agent:s}.md"}}})
+    write_yaml(path, {"notes": {"ai_dailies": {"filename": "{date:%Y%m%d} {agent:s}.md"}}})
     with pytest.raises(PipelineError, match="format specification"):
         load_app_config(explicit_path=path, cwd=tmp_path)
 
-    write_yaml(path, {"vault": {"ai_dailies": {
+    write_yaml(path, {"notes": {"ai_dailies": {
         "dir": "ai-dailies/{agent}/{date:%Y}",
         "filename": "{date:%Y%m%d} AI.md",
     }}})
@@ -565,3 +560,12 @@ def test_home_folder_reads_the_user_config_once() -> None:
 def test_the_hypothesis_target_is_one_portable_line(value: str) -> None:
     with pytest.raises(ValueError, match="hypothesis_target"):
         DreamsSettings(hypothesis_target=value)
+
+
+@pytest.mark.parametrize("version", [*(f"12.{minor}.0" for minor in range(6)), "13.0.0"])
+def test_old_schema_or_section_is_rejected(tmp_path: Path, version: str) -> None:
+    path = tmp_path / "config.yaml"
+    write_yaml(path, {"schema_version": version, "runtime_minutes": 10,
+                      **({"vault": {}} if version == "13.0.0" else {})})
+    with pytest.raises(PipelineError, match=r'vault.*notes.*schema_version: "13.0.0"'):
+        load_app_config(explicit_path=path, cwd=tmp_path)

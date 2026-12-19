@@ -1,6 +1,6 @@
 """Session digests: what a conversation contains, made without generative AI (design 3.2-3.5).
 
-A digest keeps the person's requests, each turn's final answer, tool executions, the Vault
+A digest keeps the person's requests, each turn's final answer, tool executions, the
 notes the conversation opened or changed and mechanically known facts. Every item carries an
 evidence ID `<app>/<source_id>/<session_id>@<sha12>#L<line>`, where `sha12` starts the SHA-256 of
 the decoded content: a `.jsonl` and its `.jsonl.zst`, or the application's folder and the
@@ -14,6 +14,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import posixpath
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -30,7 +31,7 @@ from .path_text import PathText, last_folder_name
 from .runtime import PipelineError, atomic_write_json
 from .safety import redact
 
-DIGEST_SCHEMA_VERSION = "2.5.0"
+DIGEST_SCHEMA_VERSION = "3.0.0"
 CACHE_FOLDER = "digests"
 REQUEST_CHARS = 4000
 FINAL_ANSWER_CHARS = 1000
@@ -60,6 +61,8 @@ SLASH_COMMAND = re.compile(
 )
 PASTED_OPEN = re.compile(r"<pasted_content\b[^>]*>", re.IGNORECASE)
 PASTED_BLOCK = re.compile(r"<pasted_content\b[^>]*>.*?</pasted_content>", re.IGNORECASE | re.DOTALL)
+FILE_ARGUMENTS = ("file_path", "notebook_path", "path")
+SHELL_TOOLS = {"bash", "powershell", "shell", "local_shell_call", "exec_command", "shell_command"}
 READ_COMMANDS = ("cat", "type", "get-content", "gc", "head", "tail", "less", "more", "sed -n", "bat")
 SEARCH_COMMANDS = ("rg", "grep", "select-string", "sls", "findstr", "find", "fd", "git grep", "ag")
 LIST_COMMANDS = ("ls", "dir", "get-childitem", "gci", "tree", "git ls-files")
@@ -77,20 +80,36 @@ FAILURE_KINDS = (
 
 @dataclass(frozen=True)
 class DigestContext:
-    """What digests need besides the log: the clock, the Vault location and path aliases."""
+    """What digests need besides the log: the clock, the notes folder location and path aliases."""
 
     utc_offset_minutes: int
     paths: PathText
-    vault_root: str  # normalized folder text; empty when no Vault is configured
-    actions_dir: str  # normalized relative folder, e.g. `notes/actions`
+    notes_root: str  # normalized folder text; empty when no notes folder is configured
+    actions_dir: str  # normalized note key prefix
     aliases: tuple[tuple[str, ...], ...] = ()
+    external_actions: str = ""
+    excluded: tuple[str, ...] = ()
 
     def signature(self) -> str:
         # The package version is part of the key: a release that changes a rule rebuilds cached digests.
         value = {"version": DIGEST_SCHEMA_VERSION, "application": __version__, "utc": self.utc_offset_minutes,
-                 "vault": self.vault_root,
-                 "actions": self.actions_dir, "aliases": [list(group) for group in self.aliases]}
+                 "notes": self.notes_root,
+                 "external": self.external_actions, "actions": self.actions_dir,
+                 "aliases": [list(group) for group in self.aliases]}
         return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+    def external_key(self, candidate: str, cwd: str) -> str | None:
+        """Resolve log text, never a path on the machine running this command."""
+        if not self.external_actions:
+            return None
+        if not re.match(r"^(?:[a-z]:)?/", candidate):
+            if not cwd or re.match(r"^[a-z]:", candidate):  # `c:task.md` is relative to an unknown folder.
+                return None
+            candidate = posixpath.join(cwd, candidate)
+        absolute = self.paths.folder(posixpath.normpath(candidate))
+        if absolute.startswith(self.external_actions + "/"):
+            return self.actions_dir + absolute[len(self.external_actions):]
+        return None
 
     def local(self, value: str) -> datetime | None:
         try:
@@ -174,7 +193,7 @@ def tool_category(event: ToolEvent) -> str:
         return "list"
     if lowered in {"edit", "write", "multiedit", "notebookedit", "apply_patch", "str_replace_editor"}:
         return "edit"
-    if lowered in {"bash", "powershell", "shell", "local_shell_call", "exec_command", "shell_command"}:
+    if lowered in SHELL_TOOLS:
         return _shell_category(_command_text(event))
     if lowered in {"websearch", "webfetch", "web_search_call"} or lowered.startswith("mcp__claude_browser"):
         return "web"
@@ -270,7 +289,7 @@ def _targets(event: ToolEvent) -> list[str]:
     arguments = event.arguments
     values: list[str] = []
     if isinstance(arguments, dict):
-        for key in ("file_path", "notebook_path", "path", "pattern", "glob", "command", "cmd", "url", "query",
+        for key in (*FILE_ARGUMENTS, "pattern", "glob", "command", "cmd", "url", "query",
                     "skill", "server", "tool"):
             item = arguments.get(key)
             if isinstance(item, list):
@@ -285,33 +304,77 @@ def _targets(event: ToolEvent) -> list[str]:
     return [value[:TARGET_CHARS] for value in values[:5]]
 
 
-class _VaultFinder:
-    """Find Vault notes, and Action notes in particular, in path-bearing tool arguments."""
+class _NoteFinder:
+    """Find notes, and Action notes in particular, in path-bearing tool arguments."""
 
     STOP = "\"'\n\r\t`|<>*?"
 
+    PATCH_PATH = re.compile(r"(?m)^\*\*\* (?:add file|update file|delete file|move to):[ \t]+([^\r\n]+?\.md)[ \t]*\r?$")
+
     def __init__(self, context: DigestContext) -> None:
         self.context = context
-        self.root = context.vault_root
+        self.root = context.notes_root
         self.actions_marker = context.actions_dir + "/" if context.actions_dir else ""
         name = rf"([^{re.escape(self.STOP)}]*?\.md)(?![\w.])"
         self.pattern_root = re.compile(re.escape(self.root + "/") + name) if self.root else None
+        external = context.external_actions
+        boundary = r"""(?:^|[\s"'`=(\[<{,;|])"""
+        self.pattern_external = re.compile(boundary + re.escape(external + "/") + name) if external else None
         self.pattern_actions = re.compile(re.escape(self.actions_marker) + name) if self.actions_marker else None
 
-    def find(self, event: ToolEvent, *, relative_ok: bool) -> set[str]:
-        """Vault-relative paths (normalized) of Markdown notes named in the call's arguments.
+        self.argument = re.compile(r"""(?:^|[\s"'=(])([^\s"'|<>*?]+?\.md)(?![\w.])""")
 
-        Absolute paths count only below the Vault root; paths relative to the working folder count
-        only when the conversation works in the Vault root (`relative_ok`).
-        """
+    def _candidates(self, text: str, command: bool, file_arg: bool) -> list[str]:
+        # Patch bodies can mention unrelated filenames. Only headers name relative targets.
+        headers = self.PATCH_PATH.findall(text)
+        if headers or "*** begin patch" in text:
+            return headers
+        if not command:
+            return [text.strip()] if file_arg else []
+        # Keep quoted operands whole, including filenames with spaces.
+        operands = re.split(r"""["']""", text)
+        return operands[1::2] + [m[1] for part in operands[::2] for m in self.argument.finditer(part)]
+
+    def external_paths(self, text: str, cwd: str, *, command: bool, file_arg: bool) -> set[str]:
+        if not self.pattern_external or ".md" not in text:
+            return set()
+        found = {self.actions_marker + m[1] for m in self.pattern_external.finditer(text)}
+        for candidate in self._candidates(text, command, file_arg):
+            if candidate.endswith(".md") and (key := self.context.external_key(candidate, cwd)):
+                found.add(key)
+        return found
+
+    def find(self, event: ToolEvent, *, cwd: str) -> set[str]:
+        """Keep root-relative touches and resolve outside Actions from the recorded working folder."""
         found: set[str] = set()
-        if not self.root:
+        if not self.root and not self.context.external_actions:
             return found
-        for raw in _strings(event.arguments):
+        arguments = event.arguments
+        values = _strings(arguments)
+        files: set[str] = set()
+        command = ""
+        if self.pattern_external:
+            if isinstance(arguments, dict):
+                files.update(value for key in FILE_ARGUMENTS for value in _strings(arguments.get(key)))
+                changes = arguments.get("changes")
+                if isinstance(changes, dict):
+                    names = [str(key) for key in changes]
+                    files.update(names)
+                    values.extend(names)
+                command = _command_text(event)
+                if command not in values:
+                    values.append(command)  # A command recorded as a list of words.
+            elif event.name.casefold() in SHELL_TOOLS:
+                command = _command_text(event)
+        for raw in values:
             text = self.context.paths.text(raw)
+            if ".md" not in text:
+                continue
             if self.pattern_root:
                 found.update(match.group(1) for match in self.pattern_root.finditer(text))
-            if self.pattern_actions and relative_ok:
+            if self.pattern_external:
+                found.update(self.external_paths(text, cwd, command=raw == command, file_arg=raw in files))
+            elif self.pattern_actions and cwd == self.root:
                 for match in self.pattern_actions.finditer(text):
                     before = text[: match.start()]
                     if before.endswith("/") and not before.endswith("./"):
@@ -474,7 +537,7 @@ def build_digest(log: LogFile, data: bytes, content_sha256: str, context: Digest
     day_finals = [{"evidenceId": evidence(m.line_number), "line": m.line_number, "timestamp": m.timestamp,
                    "text": m.text[:FINAL_ANSWER_CHARS]} for m in extra_answers
                   if m.line_number not in final_lines]
-    finder = _VaultFinder(context)
+    finder = _NoteFinder(context)
     raw_lines = re.split(rb"\r\n|\n", data)
     tool_events: list[dict[str, Any]] = []
     touches: dict[tuple[str, str], dict[str, Any]] = {}
@@ -500,10 +563,15 @@ def build_digest(log: LogFile, data: bytes, content_sha256: str, context: Digest
                 item["errorPreview"] = redact(full_error)[:200]
             else:
                 item["errorSummary"] = ""
+        # An outside Action folder is found from where the tool ran, not only where the session started.
+        event_cwd = context.paths.folder(event.cwd) if context.external_actions and event.cwd else cwd
+        found = finder.find(event, cwd=event_cwd)
+        if context.external_actions:
+            item["namesAction"] = any(path.startswith(finder.actions_marker) for path in found)
         tool_events.append(item)
         if succeeded is False and category in {"read", "edit"}:
             continue
-        for path in sorted(finder.find(event, relative_ok=bool(context.vault_root) and cwd == context.vault_root)):
+        for path in sorted(found):
             access = _access(category)
             key = (path, access)
             if key not in touches:
@@ -512,6 +580,7 @@ def build_digest(log: LogFile, data: bytes, content_sha256: str, context: Digest
         if category == "edit" and succeeded is not False:
             for target in targets:
                 normalized = context.paths.text(target)
+                normalized = context.external_key(normalized, event_cwd) or normalized
                 if "/" in normalized or "." in normalized.rsplit("/", 1)[-1]:
                     written.setdefault(normalized, {"kind": "file-written", "path": normalized,
                                                     "evidenceId": item["evidenceId"]})
@@ -569,7 +638,7 @@ def build_digest(log: LogFile, data: bytes, content_sha256: str, context: Digest
             "assistantDayFinals": day_finals,
             "toolEvents": tool_events,
             "toolsWithoutResult": sum(1 for e in tool_events if not e["hasResult"]),
-            "vaultTouches": sorted(touches.values(), key=lambda t: (t["path"], t["access"])),
+            "noteTouches": sorted(touches.values(), key=lambda t: (t["path"], t["access"])),
             "facts": [*written.values(), *facts],
         },
     }
@@ -587,8 +656,7 @@ class DigestStore:
     twice in one run (a `.jsonl` and its `.jsonl.zst`, or both locations of `auto`) is digested once.
     """
 
-    def __init__(self, context: DigestContext, cache_root: Path | None, *, read_only: bool = False) -> None:
-        self.read_only = read_only
+    def __init__(self, context: DigestContext, cache_root: Path | None) -> None:
         self.context = context
         self.signature = context.signature()
         self.root = digest_cache_root(cache_root) if cache_root is not None else None
@@ -636,7 +704,7 @@ class DigestStore:
         # The content is the same; only where this copy was read may differ.
         return {**cached, "location": log.location_record()}
 
-    def load(self, source: OpenSource, log: LogFile) -> tuple[dict[str, Any] | None, str]:
+    def read(self, source: OpenSource, log: LogFile) -> tuple[dict[str, Any] | None, str]:
         """(digest, `cached` or `built`), `(None, "same-content")` or `(None, "unreadable: ...")`."""
         known = log.known_content_sha256
         if known is not None:
@@ -659,9 +727,14 @@ class DigestStore:
             if cached is not None:
                 return cached, "cached"
         digest = build_digest(log, data, content_sha256, self.context, source.codex_titles)
-        if self.root is not None and not self.read_only:
-            atomic_write_json(self.path(log), digest)
         return digest, "built"
+
+    def load(self, source: OpenSource, log: LogFile) -> tuple[dict[str, Any] | None, str]:
+        """Persist newly built digests. Weekly evidence calls read() to leave the cache untouched."""
+        digest, status = self.read(source, log)
+        if self.root is not None and status == "built" and digest is not None:
+            atomic_write_json(self.path(log), digest)
+        return digest, status
 
 
 def continuation(versions: list[ArchiveVersion], processed_sha256: str | None, processed_lines: int) -> dict[str, Any]:

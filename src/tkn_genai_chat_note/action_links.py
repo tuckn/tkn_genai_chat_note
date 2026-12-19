@@ -8,7 +8,7 @@ the later AI step. An A that only names the file in a command's arguments is wea
 together with another clue for the same Action. A conversation that links to nothing, but whose
 repository matches a finished Action, is reported as follow-up work, a candidate for a new Action.
 Conversations are read where `chat_sources` says (the application's folder, the archive or both).
-Nothing is written to the Vault, an application's folder or an archive, and no generative AI is
+Nothing is written to the notes folder, an application's folder or an archive, and no generative AI is
 called. The report goes below `processes.state_root`, the digest cache below `<cache_root>/digests/`.
 """
 
@@ -26,16 +26,17 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from .action_notes import ActionNote, load_actions
 from .chat_sources import archive_warnings, conversation_files, conversation_key, open_sources
 from .config import AppConfig
 from .digests import DigestContext, DigestStore, digest_cache_root
 from .memory_sources import protect_memory
+from .note_paths import chat_folders, overlaps
 from .path_text import PathText
 from .runtime import PipelineError, atomic_write_json, atomic_write_text
-from .vault_actions import ActionNote, load_actions
 
 LOGGER = logging.getLogger(__name__)
-REPORT_SCHEMA_VERSION = "2.0.0"
+REPORT_SCHEMA_VERSION = "3.0.0"
 DECISIONS = ("linked", "ambiguous", "followup", "unlinked")
 WIKILINK = re.compile(r"\[\[([^\]|#^]+)")
 
@@ -52,9 +53,9 @@ class Conversation:
         return value
 
     def touches(self) -> list[dict[str, Any]]:
-        items = list(self.session["vaultTouches"])
+        items = list(self.session["noteTouches"])
         for subagent in self.subagents:
-            items.extend({**touch, "subagent": True} for touch in subagent["session"]["vaultTouches"])
+            items.extend({**touch, "subagent": True} for touch in subagent["session"]["noteTouches"])
         return items
 
 
@@ -84,7 +85,7 @@ class ActionIndex:
                     self.names.append((kind, name, action))
 
     def by_touch(self, path: str) -> ActionNote | None:
-        """An Action from a Vault-relative path found in a tool call (normalized text)."""
+        """An Action from a note key found in a tool call (normalized text)."""
         if not path.startswith(self.actions_dir + "/"):
             return None
         exact = self.by_path.get(_nfc(path))
@@ -113,26 +114,26 @@ def files_since(config: AppConfig, start: date) -> datetime:
 
 def check_work_roots(config: AppConfig, paths: PathText, *, extra: tuple[tuple[str, Path], ...] = ()) -> None:
     """Refuse work folders that overlap a folder this command only reads (an application's folder, an
-    archive or the Vault), as written and as the file system resolves them (`..`, junctions and
+    archive or the notes folder), as written and as the file system resolves them (`..`, junctions and
     symbolic links of the existing part of a path)."""
-    vault = config.vault.root
-    protected: list[Path] = [vault] if vault else []
-    # Every configured location counts, whatever the mode and even when the entry is disabled.
-    for settings in config.chat_sources.values():
-        protected.append(settings.app_root.expanduser())
-        if settings.archive is not None:
-            protected.append(settings.archive)
+    config.notes.check_root()
+    folders = config.notes.folders()
+    protected = [*folders.values(), *chat_folders(config)]
+    if config.notes.root:
+        protected.append(config.notes.root)
     work = [("processes.data_root", config.processes.data_root), ("processes.state_root", config.processes.state_root)]
     if config.digests.cache:
         work.append(("the digest cache (cache_root/digests)", digest_cache_root(config.cache_root)))
+    for cache in ("ai-dailies", "ai-dreams", "digests"):
+        for folder in folders.values():
+            if overlaps(paths, folder, config.cache_root / cache):
+                raise PipelineError(f"notes folders must not overlap the {cache} cache")
     for source in config.memory_sources.values():
         protect_memory(source, (root for _, root in [*work, *extra]), paths)
     for kind, root in [*work, *extra]:
         for folder in protected:
-            for left, right in ((str(root), str(folder)), (str(root.resolve()), str(folder.resolve()))):
-                if paths.is_within(left, right) or paths.is_within(right, left):
-                    raise PipelineError(f"{kind} must not overlap an application's folder, an archive or "
-                                        f"the Vault: {root}")
+            if overlaps(paths, root, folder):
+                raise PipelineError(f"{kind} must not overlap an application's folder, archive or notes folder: {root}")
 
 
 def check_process_roots(config: AppConfig, paths: PathText, *, extra: tuple[tuple[str, Path], ...] = ()) -> None:
@@ -181,12 +182,12 @@ def _clue_c(conversation: Conversation, index: ActionIndex) -> dict[str, list[di
 
 
 def _clue_d(
-    conversation: Conversation, targets: list[ActionNote], paths: PathText, vault_root: str,
+    conversation: Conversation, targets: list[ActionNote], paths: PathText, excluded: tuple[str, ...],
     *, title_needs_identifier: bool = False,
 ) -> list[ActionNote]:
     session = conversation.session
     repo, cwd = session.get("repo") or "", session.get("cwd") or ""
-    if not repo or (vault_root and paths.is_within(cwd, vault_root)):
+    if not repo or any(paths.is_within(cwd, folder) for folder in excluded):
         return []
     token = _token(repo)
     declared = [a for a in targets if any(_nfc(value) == _nfc(repo) for value in a.repositories)]
@@ -225,9 +226,16 @@ class ConversationLoad:
 
 
 def digest_context(config: AppConfig, paths: PathText) -> DigestContext:
-    vault_root = paths.folder(str(config.vault.root)) if config.vault.root else ""
-    return DigestContext(config.utc_offset_minutes, paths, vault_root, _nfc(config.vault.actions.dir or ""),
-                         tuple(tuple(group) for group in config.path_aliases))
+    notes_root = paths.folder(str(config.notes.root)) if config.notes.root else ""
+    action = config.notes.actions_root
+    key = config.notes.key(action) if action else ""
+    external = paths.folder(str(action)) if action and Path(key).is_absolute() else ""
+    excluded: tuple[str, ...] = (notes_root,)
+    if not notes_root or external:
+        excluded = tuple(dict.fromkeys(paths.folder(str(folder)) for p in config.notes.folders().values()
+                                       for folder in (p, p.resolve())))
+    return DigestContext(config.utc_offset_minutes, paths, notes_root, _nfc(key),
+                         tuple(tuple(group) for group in config.path_aliases), external, excluded)
 
 
 def load_conversations(config: AppConfig, context: DigestContext, since: datetime) -> ConversationLoad:
@@ -341,7 +349,7 @@ def _closed_before(action: ActionNote, first: date) -> bool:
 
 
 def link_conversations(actions: list[ActionNote], index: ActionIndex, selected: list[Conversation],
-                       window_start: datetime, paths: PathText, vault_root: str,
+                       window_start: datetime, paths: PathText, excluded: tuple[str, ...],
                        *, dates_of: Callable[[Conversation], list[str]] | None = None) -> LinkResult:
     """Decide which Actions each conversation belongs to (design 4.2, clues A-D only).
 
@@ -391,7 +399,7 @@ def link_conversations(actions: list[ActionNote], index: ActionIndex, selected: 
             then_finished = [a for a in finished if _existed(a, last) and _closed_before(a, first)]
         else:
             then, then_keys, then_finished = targets, target_keys, finished
-        d_candidates = _clue_d(conversation, then, paths, vault_root)
+        d_candidates = _clue_d(conversation, then, paths, excluded)
         links: list[dict[str, Any]] = []
         weak: dict[str, dict[str, Any]] = {}
         for key, items in clues.items():
@@ -418,7 +426,7 @@ def link_conversations(actions: list[ActionNote], index: ActionIndex, selected: 
         elif d_candidates:
             decision = "ambiguous"
         else:
-            finished_candidates = _clue_d(conversation, then_finished, paths, vault_root, title_needs_identifier=True)
+            finished_candidates = _clue_d(conversation, then_finished, paths, excluded, title_needs_identifier=True)
             decision = "followup" if finished_candidates else "unlinked"
         decisions[decision] += 1
         for link in links:
@@ -450,12 +458,13 @@ def link_conversations(actions: list[ActionNote], index: ActionIndex, selected: 
 
 def load_link_actions(config: AppConfig, paths: PathText) -> tuple[list[ActionNote], list[str], int, ActionIndex]:
     """Action notes that can be linked, the reading issues, the notes without status and the index."""
-    vault = config.vault
-    actions, action_issues = load_actions(vault, paths, config.utc_offset_minutes)
+    notes = config.notes
+    actions, action_issues = load_actions(notes, paths, config.utc_offset_minutes)
     without_status = sum(1 for a in actions if not a.status)
-    if vault.actions.require_status:
+    if notes.actions.require_status:
         actions = [a for a in actions if a.status]
-    index = ActionIndex(actions, _nfc(vault.actions.dir or ""), vault.actions.min_name_chars)
+    folder = notes.actions_root
+    index = ActionIndex(actions, _nfc(notes.key(folder)) if folder else "", notes.actions.min_name_chars)
     return actions, action_issues, without_status, index
 
 
@@ -463,8 +472,8 @@ def link_actions(config: AppConfig, *, dry_run: bool, as_of: date | None = None,
                  progress: Any = None) -> dict[str, Any]:
     if not dry_run:
         raise PipelineError("actions link writes nothing yet; run it with --dry-run (stage 0)")
-    if config.vault.actions.dir is None:
-        raise PipelineError("actions link needs Action notes, and vault.actions.dir is null")
+    if config.notes.actions.dir is None:
+        raise PipelineError("actions link needs Action notes, and notes.actions.dir is null")
     paths = PathText(config.path_aliases)
     check_work_roots(config, paths)
     window_days = days or config.processes.actions.lookback_days
@@ -477,7 +486,7 @@ def link_actions(config: AppConfig, *, dry_run: bool, as_of: date | None = None,
     selected = loaded.on_dates(window)
     zone = timezone(timedelta(minutes=config.utc_offset_minutes))
     window_start = datetime.combine(start, time(), zone)
-    linked = link_conversations(actions, index, selected, window_start, paths, context.vault_root)
+    linked = link_conversations(actions, index, selected, window_start, paths, context.excluded)
     rows, targets, decisions = linked.rows, linked.targets, linked.decisions
     linked_actions: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
@@ -491,7 +500,7 @@ def link_actions(config: AppConfig, *, dry_run: bool, as_of: date | None = None,
         "asOf": end.isoformat(),
         "windowStart": start.isoformat(),
         "lookbackDays": window_days,
-        "vaultWritten": False,
+        "notesWritten": False,
         "generativeAiUsed": False,
         "sources": loaded.sources,
         "skippedSources": loaded.skipped,
@@ -542,7 +551,7 @@ def render_markdown(report: dict[str, Any], targets: list[ActionNote]) -> str:
     lines = [
         f"# actions link --dry-run（{report['windowStart']}〜{report['asOf']}、{report['lookbackDays']}日）",
         "",
-        f"実行 `{report['runId']}`。Vaultには書いていない。生成AIは使っていない。手がかりはA〜Dだけ。",
+        f"実行 `{report['runId']}`。ノートには書いていない。生成AIは使っていない。手がかりはA〜Dだけ。",
         "",
         "## 1. 集計",
         "",

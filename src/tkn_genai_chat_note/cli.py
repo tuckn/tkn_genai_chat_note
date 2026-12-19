@@ -146,11 +146,11 @@ def build_parser() -> argparse.ArgumentParser:
     action_sub = actions.add_subparsers(dest="actions_command", required=True)
     link = action_sub.add_parser(
         "link",
-        help="Match recent conversations to Action notes with clues A-D; write a report, never the Vault",
+        help="Match recent conversations to Action notes with clues A-D; report matches without changing notes",
         description="Reads the conversations of chat_sources (application folders and/or tkn-genai-chat-archiver "
-                    "archives, read only) and the Vault's Action notes. With --dry-run it writes only its report "
-                    "under processes.state_root and the digest cache under <cache_root>/digests (none when "
-                    "digests.cache is false). It never writes the Vault and never calls generative AI.",
+                    "archives, read only) and Action notes. With --dry-run it writes only its report "
+                    "under processes.state_root and the enabled digest cache "
+                    "under <cache_root>/digests. It never changes notes and never calls generative AI.",
     )
     link.add_argument("--dry-run", action="store_true", help="Required in this version: report only")
     link.add_argument("--days", type=int, help="Days back from --as-of (default: processes.actions.lookback_days)")
@@ -159,9 +159,9 @@ def build_parser() -> argparse.ArgumentParser:
     ai_dailies_sub = ai_dailies.add_subparsers(dest="ai_dailies_command", required=True)
     ai_build = ai_dailies_sub.add_parser(
         "build",
-        help="Write the AI's diary of finished days to vault.ai_dailies from that day's conversations",
-        description="Reads the conversations of chat_sources (read only) and the Vault's Action notes, and writes "
-                    "one diary note per local date below vault.ai_dailies: the day's conversations with their linked "
+        help="Write the AI's diary of finished days to notes.ai_dailies from that day's conversations",
+        description="Reads the conversations of chat_sources (read only) and Action notes, and writes "
+                    "one diary note per local date below notes.ai_dailies: the day's conversations with their linked "
                     "Actions and the counts of lookups, failures, repeats and Action rules. Counts go to "
                     "processes.data_root/ai-dailies/metrics. A note the person changed is never rebuilt; new "
                     "conversations are appended. --no-ai selects the mechanical diary. With --dry-run, previews "
@@ -170,13 +170,13 @@ def build_parser() -> argparse.ArgumentParser:
     ai_build.add_argument("--no-ai", action="store_true", help="Build the stage 2a diary without inference")
     ai_build.add_argument("--no-cache", action="store_true", help="Ignore the diary generation cache")
     ai_build.add_argument("--dry-run", action="store_true",
-                          help="Write previews below processes.state_root; leave the Vault and the metrics alone")
+                          help="Write previews below processes.state_root; leave notes and metrics unchanged")
     ai_build.add_argument("--date", type=date.fromisoformat,
                           help="Last local date to write (default: yesterday; today only with --dry-run)")
     ai_build.add_argument("--days", type=int, default=1, help="Number of dates ending at --date (default: 1)")
     ai_build.add_argument("--agent", action="append",
                           help="Build diaries only for the given agent(s), e.g. codex, claude-code "
-                               "(requires {agent} in vault.ai_dailies)")
+                               "(requires {agent} in notes.ai_dailies)")
     dreams = commands.add_parser("ai-dreams", help="Build weekly reflections from AI diaries")
     weekly = dreams.add_subparsers(dest="ai_dreams_command", required=True).add_parser("build")
     weekly.add_argument("--week", metavar="YYYY-Www", help="Last ISO week (default: last completed week)")
@@ -397,7 +397,7 @@ def _run(args: argparse.Namespace, pending: list[dict[str, Any]], targets: dict[
 
         if args.days is not None and args.days < 1:
             raise PipelineError("--days must be 1 or more")
-        LOGGER.info("Matching conversations with Action notes (no Vault writes, no generative AI)")
+        LOGGER.info("Matching conversations with Action notes (read-only notes, no generative AI)")
         result = link_actions(config, dry_run=args.dry_run, as_of=args.as_of, days=args.days)
         save(result)
         for warning in result["warnings"]:

@@ -193,8 +193,7 @@ def day_metrics(conversation: Conversation, day: str, context: DigestContext) ->
 
 def entrance_kind(target: str, context: DigestContext) -> str:
     text = context.paths.text(target)
-    marker = context.actions_dir + "/"
-    if context.actions_dir and (marker in text) and ".md" in text:
+    if not context.external_actions and context.actions_dir and context.actions_dir + "/" in text and ".md" in text:
         return "action"
     return next((kind for kind, pattern in ENTRANCE_KINDS if pattern.search(text)), "other")
 
@@ -203,8 +202,10 @@ def _is_action_path(path: str, context: DigestContext) -> bool:
     if not context.actions_dir:
         return False
     if path.startswith(context.actions_dir + "/"):
-        return True  # A Vault-relative path from a Vault touch.
-    return bool(context.vault_root) and path.startswith(f"{context.vault_root}/{context.actions_dir}/")
+        return True  # A root-relative path from a note touch.
+    if context.external_actions:
+        return path.startswith(context.external_actions + "/")
+    return bool(context.notes_root) and path.startswith(f"{context.notes_root}/{context.actions_dir}/")
 
 
 def start_metrics(conversation: Conversation, row: dict[str, Any] | None, context: DigestContext) -> dict[str, Any]:
@@ -212,7 +213,11 @@ def start_metrics(conversation: Conversation, row: dict[str, Any] | None, contex
     session = conversation.session
     main = sorted(session["toolEvents"], key=lambda e: e["line"])
     lookups = [e for e in main if e["category"] in LOOKUP]
-    entrances = [{"evidenceId": e["evidenceId"], "kind": entrance_kind(_first_target(e), context),
+
+    def entrance(event: dict[str, Any]) -> str:
+        return "action" if event.get("namesAction") else entrance_kind(_first_target(event), context)
+
+    entrances = [{"evidenceId": e["evidenceId"], "kind": entrance(e),
                   "target": _first_target(e)[:TARGET_CHARS]} for e in lookups[:ENTRANCE_COUNT]]
     links = row["links"] if row else []
     linked_evidence = {detail["evidenceId"] for link in links for detail in link["details"]
@@ -233,7 +238,7 @@ def action_rules(conversation: Conversation, row: dict[str, Any] | None, context
 
     Work is a commit, a registered scheduled task or a written file other than an Action note and
     the application's own or scratch files. A Notes line counts only when it matches the configured
-    record-line format and cites this session (clue B). Without Action notes (vault.actions.dir: null)
+    record-line format and cites this session (clue B). Without Action notes (notes.actions.dir: null)
     there is no rule to check, and the model must not read the zeros as broken rules.
     """
     if not context.actions_dir:

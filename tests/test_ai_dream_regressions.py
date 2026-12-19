@@ -26,7 +26,7 @@ from tkn_genai_chat_note.process_settings import (
     AiMemoriesLocation,
     DreamsSettings,
     MemorySourceSettings,
-    VaultSettings,
+    NotesSettings,
 )
 from tkn_genai_chat_note.runtime import PipelineError
 
@@ -114,12 +114,12 @@ def test_explicit_origin_has_priority_over_short_citation():
 )
 def test_two_weeks_resolve_both_diary_and_week_links(tmp_path, monkeypatch, weekly, expected):
     cfg, folder = project(tmp_path)
-    cfg.vault.ai_dreams = AiDreamsLocation(dir="weeks/{isoyear}/W{isoweek:02d}", filename=weekly)
-    cfg.vault.ai_dailies = AiDailySettings(dir="days/{date:%Y}", filename="{date:%m%d}.md")
+    cfg.notes.ai_dreams = AiDreamsLocation(dir="weeks/{isoyear}/W{isoweek:02d}", filename=weekly)
+    cfg.notes.ai_dailies = AiDailySettings(dir="days/{date:%Y}", filename="{date:%m%d}.md")
     offline(monkeypatch, model([op()]))
     for i in range(2):
         day = DAY + timedelta(weeks=i)
-        path = cfg.vault.root / cfg.vault.ai_dailies.relative_path(day)
+        path = cfg.notes.root / cfg.notes.ai_dailies.relative_path(day)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f"---\ntype: aiDaily\nagent: Codex\n---\n\n記録（Codex {S1}）", encoding="utf8")
         assert run(cfg, week=f"2026-W{45 + i}", now=NEXT + timedelta(weeks=i))["complete"]
@@ -131,7 +131,7 @@ def test_two_weeks_resolve_both_diary_and_week_links(tmp_path, monkeypatch, week
 @pytest.mark.parametrize("same_verdict", [False, True])
 def test_peer_evidence_remains_scoped_to_its_project(tmp_path, monkeypatch, same_verdict):
     cfg = configured(tmp_path)
-    cfg.vault.dreams = DreamsSettings(project_files=["README.md"])
+    cfg.notes.dreams = DreamsSettings(project_files=["README.md"])
     items = []
     for name in ["one", "two"]:
         work = tmp_path / name
@@ -235,12 +235,12 @@ def test_diary_survives_disappearing_optional_index(tmp_path, monkeypatch):
     report = build_ai_dailies(cfg, end=DAY, now=NOW, dry_run=True)
     assert not index.exists()
     assert report["complete"] and report["days"][0]["note"] == "would-create"
-    assert dream_headings(cfg.vault, DAY) == ""
+    assert dream_headings(cfg.notes, DAY) == ""
 
 
 def test_rebuilding_past_week_only_adds_links_to_newer_memory(tmp_path, monkeypatch):
     cfg, folder = project(tmp_path)
-    diary(cfg.vault.root, DAY + timedelta(weeks=1), body=f"最新の根拠（Codex {S1}）")
+    diary(cfg.notes.root, DAY + timedelta(weeks=1), body=f"最新の根拠（Codex {S1}）")
     offline(monkeypatch, model([op("入口", destination="現在の文書"), op("線", "tendency")]))
     assert run(cfg, week="2026-W46")["complete"]
     paths = sorted(memories(folder))
@@ -289,7 +289,7 @@ def test_rebuilding_a_week_keeps_the_memories_it_placed(tmp_path, monkeypatch):
     operations = [op("入口"), op("線", "tendency")]
     offline(monkeypatch, model(operations))
     assert run(cfg)["complete"]
-    note = cfg.vault.root / f"ai-dreams/2026/{WEEK} AI.md"
+    note = cfg.notes.root / f"ai-dreams/2026/{WEEK} AI.md"
     journal = cfg.processes.data_root / f"ai-dreams/records/2026/{WEEK}.json"
     placed = read(journal)["memoryChanges"]
     links = [f"[[{p.stem}]]" for p in sorted(memories(folder))]
@@ -373,7 +373,7 @@ def test_fresh_rebuild_replaces_only_the_open_unedited_memories_the_week_added(t
     assert not gone.exists() and {"線", "色", "型", "索引"} <= titles and len(after) == 5
     backup = next((cfg.processes.state_root / "ai-dreams/removed").rglob(gone.name))
     assert backup.read_bytes() == before
-    text = (cfg.vault.root / f"ai-dreams/2026/{WEEK} AI.md").read_text(encoding="utf8")
+    text = (cfg.notes.root / f"ai-dreams/2026/{WEEK} AI.md").read_text(encoding="utf8")
     assert f"[[{gone.stem}]]" not in text
     assert gone.stem not in (folder / INDEX).read_text(encoding="utf8")
     ownership = read(cfg.processes.state_root / "ai-dreams/memory-ownership.json")
@@ -471,7 +471,7 @@ def test_change_chat_source_filters_hints_and_links(tmp_path, monkeypatch, origi
     cfg, folder = project(tmp_path)
     _record_change(cfg, tmp_path)
     citation = f"codex/{origin}/{S1}@000000000000#L1" if origin else ""
-    diary(cfg.vault.root, DAY, body=f"記録（Codex {S1}） {citation}")
+    diary(cfg.notes.root, DAY, body=f"記録（Codex {S1}） {citation}")
 
     def reply(payload):
         if "changes" in payload:
@@ -515,7 +515,7 @@ def test_weekly_only_rebuild_keeps_inventory_and_observation(tmp_path, monkeypat
     ):
         assert saved[key] == original[key]
     assert {p: p.read_bytes() for p in folder.glob("*.md")} == before
-    diary(cfg.vault.root, DAY + timedelta(weeks=1), body=f"記録（Codex {S1}）")
+    diary(cfg.notes.root, DAY + timedelta(weeks=1), body=f"記録（Codex {S1}）")
     offline(monkeypatch, model([]))
     assert run(cfg, week="2026-W46")["zeroAdoptionAlert"]
 
@@ -597,21 +597,21 @@ def test_weekly_subagent_event_is_grounded_by_verified_parent(tmp_path):
 @pytest.mark.parametrize("location", ["ai_dreams", "ai_dailies", "dailies"])
 def test_fixed_memory_folder_is_reserved(location):
     with pytest.raises(ValueError, match="ai_memories"):
-        VaultSettings.model_validate({"ai_memories": {"dir": "notes/Shared"}, location: {"dir": "notes/shared"}})
+        NotesSettings.model_validate({"ai_memories": {"dir": "notes/Shared"}, location: {"dir": "notes/shared"}})
 
 
 @pytest.mark.parametrize("dry", [True, False])
 def test_resolved_week_and_index_collision_leaves_no_journal(tmp_path, monkeypatch, dry):
     cfg, _ = project(tmp_path)
-    cfg.vault.ai_memories = AiMemoriesLocation(dir="weeks/2026/W45")
-    cfg.vault.ai_dreams = AiDreamsLocation(dir="weeks/{isoyear}/W{isoweek:02d}", filename=INDEX)
+    cfg.notes.ai_memories = AiMemoriesLocation(dir="weeks/2026/W45")
+    cfg.notes.ai_dreams = AiDreamsLocation(dir="weeks/{isoyear}/W{isoweek:02d}", filename=INDEX)
     calls = offline(monkeypatch, model([op()]))
     with pytest.raises(PipelineError, match="overlap"):
         run(cfg, dry_run=dry)
     assert calls == []
     assert not (cfg.processes.state_root / "ai-dreams/note-edit.json").exists()
-    assert not (cfg.vault.root / cfg.vault.ai_memories.dir).exists()
-    cfg.vault.ai_dreams = AiDreamsLocation()
+    assert not (cfg.notes.root / cfg.notes.ai_memories.dir).exists()
+    cfg.notes.ai_dreams = AiDreamsLocation()
     assert run(cfg)["complete"]
 
 

@@ -32,8 +32,8 @@ def read(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def diary(vault, day, agent="Codex", body="同じ入口を探した"):
-    path = vault / f"ai-dailies/{day:%Y}/{day:%Y%m%d} {agent}.md"
+def diary(note_folder, day, agent="Codex", body="同じ入口を探した"):
+    path = note_folder / f"ai-dailies/{day:%Y}/{day:%Y%m%d} {agent}.md"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(f"---\ntype: aiDaily\nagent: {agent}\n---\n\n{body}\n", encoding="utf-8")
     return path
@@ -60,12 +60,12 @@ def answer(payload):
 
 
 def setup(tmp_path, **settings):
-    config_path, vault = configure(tmp_path)
+    config_path, note_folder = configure(tmp_path)
     doc = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     doc["processes"]["ai_dreams"] = settings
-    doc["vault"]["dreams"] = {"target_action": ACTION, "self_notes": ["profile/**/*.md"]}
+    doc["notes"]["dreams"] = {"self_notes": ["profile/**/*.md"]}
     config_path.write_text(yaml.safe_dump(doc), encoding="utf-8")
-    return load_app_config(explicit_path=config_path, cwd=tmp_path), vault
+    return load_app_config(explicit_path=config_path, cwd=tmp_path), note_folder
 
 
 def age(path, now=NEXT):
@@ -74,14 +74,14 @@ def age(path, now=NEXT):
 
 
 def test_mixed_diaries_two_pass_redaction_and_dry_run_response_cache(tmp_path, monkeypatch):
-    cfg, vault = setup(tmp_path)
+    cfg, note_folder = setup(tmp_path)
     build_ai_dailies(cfg, end=DAY, now=NOW, dry_run=False)
-    other = diary(vault, DAY, body="参照した AGENTS.md と [[存在しない]] sk-abcdefghijklmnopqrstuvwxyz")
+    other = diary(note_folder, DAY, body="参照した AGENTS.md と [[存在しない]] sk-abcdefghijklmnopqrstuvwxyz")
     (other.parent / f"{DAY:%Y%m%d} Person.md").write_text("---\ntype: Daily\n---\n", encoding="utf-8")
-    own = vault / "profile/me.md"
+    own = note_folder / "profile/me.md"
     own.parent.mkdir()
     own.write_text("---\ntitle: 作業の好み\n---\n送信しない個人ノートの本文", encoding="utf-8")
-    action = next(cfg.vault.actions_root.rglob("*.md"))
+    action = next(cfg.notes.actions_root.rglob("*.md"))
     age(action)
     before = action.read_bytes()
     metrics = cfg.processes.data_root / f"ai-dailies/metrics/{DAY:%Y}/{DAY}.json"
@@ -123,7 +123,7 @@ def test_mixed_diaries_two_pass_redaction_and_dry_run_response_cache(tmp_path, m
     assert "資料の場所を書く" in note and "差分案" not in note
     assert len(note.split("---\n", 2)[2]) <= 1500
     assert metrics.read_bytes() == saved and before == action.read_bytes()
-    assert not (cfg.processes.data_root / "ai-dreams").exists() and not (vault / "ai-dreams").exists()
+    assert not (cfg.processes.data_root / "ai-dreams").exists() and not (note_folder / "ai-dreams").exists()
     assert len([r for r in collect_usage(cfg)["records"] if r["command"] == "ai-dreams build"]) == 2
     weekly_cache = cfg.cache_root / "ai-dreams"
     assert len(list(weekly_cache.glob("*.json"))) == 2
@@ -135,9 +135,9 @@ def test_mixed_diaries_two_pass_redaction_and_dry_run_response_cache(tmp_path, m
 
 
 def test_chronological_chain_repair_and_citations(tmp_path, monkeypatch):
-    cfg, vault = setup(tmp_path)
+    cfg, note_folder = setup(tmp_path)
     for d in (DAY, DAY + timedelta(weeks=1)):
-        diary(vault, d)
+        diary(note_folder, d)
     attempts = []
     def respond(payload):
         result = answer(payload)
@@ -160,8 +160,8 @@ def test_chronological_chain_repair_and_citations(tmp_path, monkeypatch):
 
 
 def test_week_selection_cache_and_protection(tmp_path, monkeypatch):
-    cfg, vault = setup(tmp_path)
-    diary(vault, DAY)
+    cfg, note_folder = setup(tmp_path)
+    diary(note_folder, DAY)
     offline(monkeypatch, answer)
     def run(**kwargs):
         return build_ai_dreams(cfg, week=WEEK, now=NEXT, no_proposals=True, **kwargs)
@@ -190,8 +190,8 @@ def test_week_selection_cache_and_protection(tmp_path, monkeypatch):
 
 
 def test_cli_settings_and_invalid_profile(tmp_path, monkeypatch, capsys):
-    cfg, vault = setup(tmp_path, genai_profile="claude-default")
-    diary(vault, DAY)
+    cfg, note_folder = setup(tmp_path, genai_profile="claude-default")
+    diary(note_folder, DAY)
     calls = offline(monkeypatch, answer)
     opts = ["--config", str(tmp_path / "config.yaml"), "ai-dreams", "--model", "chosen", "build",
             "--week", WEEK, "--dry-run", "--no-raw-drilldown", "--no-proposals", "--json", "--full-output", "-q"]
@@ -203,7 +203,7 @@ def test_cli_settings_and_invalid_profile(tmp_path, monkeypatch, capsys):
         load_app_config(cwd=tmp_path, overrides={"processes": {"ai_dreams": {"genai_profile": "missing"}}})
     assert matches("specs/spec.md", "specs/**/*.md") and matches("AGENTS.md", "**/AGENTS.md")
     assert not matches("outside/spec.md", "specs/**/*.md")
-    assert cfg.vault.ai_dreams is None
+    assert cfg.notes.ai_dreams is None
 
 
 def test_zero_adoption_window_and_one_week_accepted_baton():
@@ -227,11 +227,11 @@ def test_zero_adoption_window_and_one_week_accepted_baton():
 
 
 def test_input_output_limits_and_overlap(tmp_path, monkeypatch):
-    cfg, vault = setup(tmp_path, max_output_chars=1)
-    diary(vault, DAY)
+    cfg, note_folder = setup(tmp_path, max_output_chars=1)
+    diary(note_folder, DAY)
     offline(monkeypatch, answer)
     failed = build_ai_dreams(cfg, week=WEEK, now=NEXT)
-    assert failed["weeks"][0]["note"] == "error" and not (vault / "ai-dreams").exists()
+    assert failed["weeks"][0]["note"] == "error" and not (note_folder / "ai-dreams").exists()
     data = {"topConversations": [{"tools": [{"tool": "read", "target": "x" * 500}]}],
             "dailies": [{"body": "x" * 3000}, {"body": "y" * 3000}]}
     bounded = bound(data, 400)
@@ -250,7 +250,7 @@ def test_input_output_limits_and_overlap(tmp_path, monkeypatch):
 def test_split_metrics_replace_only_the_overlapping_agent(tmp_path):
     from tkn_genai_chat_note.ai_dream_input import differences, discover, metrics
 
-    cfg, vault = setup(tmp_path)
+    cfg, note_folder = setup(tmp_path)
     build_ai_dailies(cfg, end=DAY, now=NOW, dry_run=False)
     root = cfg.processes.data_root / "ai-dailies/metrics/2026"
     merged = read(root / f"{DAY}.json")
@@ -270,7 +270,7 @@ def test_split_metrics_replace_only_the_overlapping_agent(tmp_path):
 
 
 def test_uncited_sessions_unreadable_raw_and_no_drilldown(tmp_path, monkeypatch):
-    cfg, vault = setup(tmp_path)
+    cfg, note_folder = setup(tmp_path)
     build_ai_dailies(cfg, end=DAY, now=NOW, dry_run=False)
     # Keep the measured conversation, but remove both possible sources of tool evidence.
     cfg.digests.cache = False
@@ -290,7 +290,7 @@ def test_uncited_sessions_unreadable_raw_and_no_drilldown(tmp_path, monkeypatch)
 
 
 def test_weekly_build_warns_once_when_an_archive_cannot_be_read(tmp_path, monkeypatch):
-    cfg, _vault = setup(tmp_path)
+    cfg, _notes = setup(tmp_path)
     build_ai_dailies(cfg, end=DAY, now=NOW, dry_run=False)
     source = next(s for s in cfg.chat_sources.values() if s.app == "claude-code")
     source.mode, source.archive = "auto", tmp_path / "moved-archive"
@@ -301,27 +301,27 @@ def test_weekly_build_warns_once_when_an_archive_cannot_be_read(tmp_path, monkey
 
 
 def test_failed_contract_and_note_race_publish_no_proposals(tmp_path, monkeypatch):
-    cfg, vault = setup(tmp_path)
-    diary(vault, DAY)
+    cfg, note_folder = setup(tmp_path)
+    diary(note_folder, DAY)
     calls = offline(monkeypatch, lambda _: {"wrong": "schema"})
     report = build_ai_dreams(cfg, week=WEEK, now=NEXT)
     assert len(calls) == 2 and not report["complete"] and report["notes"] == {"error": 1}
     assert not (cfg.processes.state_root / "ai-dreams/proposals.json").exists()
     assert not (cfg.processes.data_root / "ai-dreams").exists()
     def edit_during_inference(p):
-        diary(vault, DAY, body="edited after loading")
+        diary(note_folder, DAY, body="edited after loading")
         return answer(p)
     offline(monkeypatch, edit_during_inference)
     r = build_ai_dreams(cfg, week=WEEK, now=NEXT)
-    assert r["notes"] == {"deferred": 1} and not (vault / "ai-dreams").exists()
+    assert r["notes"] == {"deferred": 1} and not (note_folder / "ai-dreams").exists()
 
 
 def test_exclusive_lock_and_note_recovery(tmp_path, monkeypatch):
     from tkn_genai_chat_note.ai_dreams import WeeklyNotes
     from tkn_genai_chat_note.locks import exclusive_lock
 
-    cfg, vault = setup(tmp_path)
-    diary(vault, DAY)
+    cfg, note_folder = setup(tmp_path)
+    diary(note_folder, DAY)
     directory = cfg.processes.state_root / "ai-dreams"
     with exclusive_lock(directory / ".lock", "held", create_parent=True), pytest.raises(PipelineError, match="running"):
         build_ai_dreams(cfg, week=WEEK, now=NEXT)
@@ -337,16 +337,16 @@ def test_exclusive_lock_and_note_recovery(tmp_path, monkeypatch):
     build_ai_dreams(cfg, week="2026-W44", now=NEXT, no_proposals=True)
     assert not (directory / "note-edit.json").exists()
     rel, = read(directory / "notes.json")["notes"]
-    saved = yaml.safe_load((vault / rel).read_text(encoding="utf-8").split("---")[1])
+    saved = yaml.safe_load((note_folder / rel).read_text(encoding="utf-8").split("---")[1])
     assert saved["noteId"] == read(directory / "notes.json")["notes"][rel]["noteId"]
     assert read(cfg.processes.data_root / f"ai-dreams/records/2026/{WEEK}.json")["week"] == WEEK
 
 
 def test_no_alert_for_four_weeks_without_memories(tmp_path, monkeypatch, caplog):
     caplog.set_level(logging.WARNING, logger="tkn_genai_chat_note.ai_dreams")
-    cfg, vault = setup(tmp_path)
+    cfg, note_folder = setup(tmp_path)
     for offset in range(4):
-        diary(vault, DAY - timedelta(weeks=offset))
+        diary(note_folder, DAY - timedelta(weeks=offset))
     offline(monkeypatch, answer)
     report = build_ai_dreams(cfg, week=WEEK, weeks=4, now=NEXT, dry_run=True, no_proposals=True)
     assert [w["zeroAdoptionAlert"] for w in report["weeks"]] == [False, False, False, False]
@@ -354,8 +354,8 @@ def test_no_alert_for_four_weeks_without_memories(tmp_path, monkeypatch, caplog)
 
 
 def test_bad_metrics_preserve_previously_generated_note(tmp_path, monkeypatch):
-    cfg, vault = setup(tmp_path)
-    diary(vault, DAY)
+    cfg, note_folder = setup(tmp_path)
+    diary(note_folder, DAY)
     offline(monkeypatch, answer)
     first = build_ai_dreams(cfg, week=WEEK, now=NEXT, no_proposals=True)
     path = Path(first["weeks"][0]["notePath"])
@@ -371,14 +371,14 @@ def test_bad_metrics_preserve_previously_generated_note(tmp_path, monkeypatch):
 
 
 def test_signals_from_only_diaries_and_metrics(tmp_path, monkeypatch):
-    cfg, vault = setup(tmp_path)
+    cfg, note_folder = setup(tmp_path)
     cfg.chat_sources.clear()
     root = cfg.processes.data_root / "ai-dailies/metrics/2026"
     root.mkdir(parents=True)
     for day, app, agent in ((DAY, "codex", "Codex"), (DAY, "claude-code", "Claude Code"),
                             (DAY + timedelta(days=1), "codex", "Codex")):
         learned = "- 件数を残す" if app == "codex" else "なし"
-        diary(vault, day, agent, "## うまくいかなかったこと\n- 再探索\n- 統計：機械集計\n"
+        diary(note_folder, day, agent, "## うまくいかなかったこと\n- 再探索\n- 統計：機械集計\n"
                                 f"## 本人から学んだこと\n{learned}")
         numbers = {"lookups": 5, "readFailures": {"not-found": 3}, "repeatedSearches": 2,
                    "rereadFiles": [{"target": "入口.md", "reads": 3}], "broadScans": [{"target": "rg --files"}],
@@ -416,8 +416,8 @@ def test_signals_from_only_diaries_and_metrics(tmp_path, monkeypatch):
 
 
 def test_rejection_sinks_and_structured_rendering(tmp_path, monkeypatch):
-    cfg, vault = setup(tmp_path)
-    diary(vault, DAY, "Claude Code")
+    cfg, note_folder = setup(tmp_path)
+    diary(note_folder, DAY, "Claude Code")
     sinks = {"discardedAsOneOff": "コマンドが一度時間切れになった", "discardedAsWeakInference": "今日だけCSVを選ぶ",
              "discardedAsVagueCandidate": "注意点を一覧に追加する"}
     def respond(p):
@@ -455,12 +455,12 @@ def test_rejection_sinks_and_structured_rendering(tmp_path, monkeypatch):
 
 
 def test_instruction_catalog_and_validator_reject_local_targets(tmp_path, monkeypatch):
-    cfg, vault = setup(tmp_path)
+    cfg, note_folder = setup(tmp_path)
     relative = "specs/Build Rules/Spec.md"
     unsafe = ["C:/Users/ExampleUser/.claude/CLAUDE.md", r"C:\project\AGENTS.md", "//server/share/AGENTS.md",
               "/home/example/AGENTS.md", "~/.codex/AGENTS.md", ".gemini/GEMINI.md", ".claude/CLAUDE.md",
               "%USERPROFILE%/AGENTS.md", "${HOME}/AGENTS.md", "../other/AGENTS.md"]
-    diary(vault, DAY, body=" ".join(f"`{p}`" for p in [vault / relative, "project/AGENTS.md", *unsafe]))
+    diary(note_folder, DAY, body=" ".join(f"`{p}`" for p in [note_folder / relative, "project/AGENTS.md", *unsafe]))
     calls = offline(monkeypatch, answer)
     build_ai_dreams(cfg, dry_run=True, week=WEEK, now=NEXT, no_proposals=True)
     payload = calls[0][2]
@@ -499,8 +499,8 @@ def test_schema_requires_split_claims_and_bounds_rejection_sinks(tmp_path):
 
 
 def test_old_weekly_text_and_pending_still_suppress_unconfirmed_repeats(tmp_path, monkeypatch):
-    cfg, vault = setup(tmp_path)
-    diary(vault, DAY)
+    cfg, note_folder = setup(tmp_path)
+    diary(note_folder, DAY)
     first = answer({"baton": {"items": []}})
     legacy = {"schemaVersion": "1.0.0", "statisticsLine": "- 統計：資料探し 1回",
               "frictions": [{"text": first["frictions"][0]["pattern"], "cause": "入口がない", "diaries": ["旧日記"]}],
@@ -521,7 +521,7 @@ def test_old_weekly_text_and_pending_still_suppress_unconfirmed_repeats(tmp_path
 
 
 def test_raw_drilldown_gets_midturn_text_and_rejects_modified_sha(tmp_path, monkeypatch):
-    cfg, vault = setup(tmp_path)
+    cfg, note_folder = setup(tmp_path)
     src = next(iter(cfg.chat_sources.values()))
     transcript = next(src.app_root.rglob("*.jsonl"))
     lines = transcript.read_text(encoding="utf-8").splitlines()
@@ -568,15 +568,15 @@ def test_raw_drilldown_gets_midturn_text_and_rejects_modified_sha(tmp_path, monk
 
 
 def test_non_dated_daily_filename_uses_relative_path_link(tmp_path, monkeypatch):
-    cfg, vault = setup(tmp_path)
+    cfg, note_folder = setup(tmp_path)
     cfg = cfg.model_copy(update={
-        "vault": cfg.vault.model_copy(update={
-            "ai_dailies": cfg.vault.ai_dailies.model_copy(
+        "notes": cfg.notes.model_copy(update={
+            "ai_dailies": cfg.notes.ai_dailies.model_copy(
                 update={"dir": "ai-dailies/{date:%Y%m%d}", "filename": "AI.md"}
             )
         })
     })
-    p = vault / f"ai-dailies/{DAY:%Y%m%d}/AI.md"
+    p = note_folder / f"ai-dailies/{DAY:%Y%m%d}/AI.md"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("---\ntype: aiDaily\n---\n\n同じ入口を探した\n", encoding="utf-8")
     offline(monkeypatch, answer)
@@ -586,7 +586,7 @@ def test_non_dated_daily_filename_uses_relative_path_link(tmp_path, monkeypatch)
 
 
 def test_raw_drilldown_masks_boundary_secrets_excludes_fork_and_cites_id(tmp_path, monkeypatch):
-    cfg, vault = setup(tmp_path)
+    cfg, note_folder = setup(tmp_path)
     src = next(iter(cfg.chat_sources.values()))
     transcript = next(src.app_root.rglob("*.jsonl"))
     lines = transcript.read_text(encoding="utf-8").splitlines()
@@ -639,7 +639,7 @@ def test_raw_drilldown_masks_boundary_secrets_excludes_fork_and_cites_id(tmp_pat
 def test_metrics_include_entrances_and_avg_steps_to_arrive(tmp_path):
     from tkn_genai_chat_note.ai_dream_input import differences, discover, metrics
 
-    cfg, vault = setup(tmp_path)
+    cfg, note_folder = setup(tmp_path)
     build_ai_dailies(cfg, end=DAY, now=NOW, dry_run=False)
     monday = date.fromisocalendar(2026, 45, 1)
     week = metrics(cfg, monday, discover(cfg, monday, []))
@@ -665,10 +665,10 @@ def test_codex_rollout_raw_drilldown_and_sha256_verification(tmp_path, monkeypat
          "payload": {"type": "message", "role": "assistant",
                      "content": [{"type": "output_text", "text": "Checked CODEX_ROLLOUT_CLUE and finished."}]}},
     )), encoding="utf-8")
-    config_path, vault = configure(tmp_path)
+    config_path, note_folder = configure(tmp_path)
     doc = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     doc["chat_sources"]["codex"] = {"app": "codex", "source_id": "pc-codex", "root": str(codex_root)}
-    doc["vault"]["dreams"] = {"target_action": ACTION}
+    doc["notes"]["dreams"] = {}
     config_path.write_text(yaml.safe_dump(doc), encoding="utf-8")
     cfg = load_app_config(explicit_path=config_path, cwd=tmp_path)
     build_ai_dailies(cfg, end=DAY, now=NOW, dry_run=False)
@@ -698,7 +698,7 @@ def test_codex_rollout_raw_drilldown_and_sha256_verification(tmp_path, monkeypat
 
 
 def test_digest_redacts_tool_error_before_200_char_truncation(tmp_path, monkeypatch):
-    cfg, vault = setup(tmp_path)
+    cfg, note_folder = setup(tmp_path)
     transcript = tmp_path / "claude" / "projects" / "C--work" / f"{S1}.jsonl"
     lines = transcript.read_text(encoding="utf-8").splitlines()
     # Quoted secret crossing the 200-char boundary of error_preview.
@@ -731,9 +731,9 @@ def test_digest_redacts_tool_error_before_200_char_truncation(tmp_path, monkeypa
 
 
 def test_deferred_prior_week_falls_back_to_saved_record_for_baton(tmp_path, monkeypatch):
-    cfg, vault = setup(tmp_path)
-    diary(vault, DAY, "Codex", "W45の観察")
-    diary(vault, DAY + timedelta(weeks=1), "Codex", "W46の観察")
+    cfg, note_folder = setup(tmp_path)
+    diary(note_folder, DAY, "Codex", "W45の観察")
+    diary(note_folder, DAY + timedelta(weeks=1), "Codex", "W46の観察")
     offline(monkeypatch, answer)
     w45 = build_ai_dreams(cfg, week="2026-W45", now=NEXT, no_proposals=True)
     assert w45["complete"]
@@ -751,8 +751,8 @@ def test_deferred_prior_week_falls_back_to_saved_record_for_baton(tmp_path, monk
 
 
 def test_unreadable_daily_does_not_overwrite_existing_weekly_note(tmp_path, monkeypatch):
-    cfg, vault = setup(tmp_path)
-    diary(vault, DAY, "Codex", "正常な日記")
+    cfg, note_folder = setup(tmp_path)
+    diary(note_folder, DAY, "Codex", "正常な日記")
     offline(monkeypatch, answer)
     first = build_ai_dreams(cfg, week=WEEK, now=NEXT, no_proposals=True)
     assert first["complete"]
@@ -761,7 +761,7 @@ def test_unreadable_daily_does_not_overwrite_existing_weekly_note(tmp_path, monk
     before = weekly_note.read_bytes()
 
     # Add a corrupted (invalid UTF-8) daily note in the same week.
-    bad = vault / f"ai-dailies/{DAY:%Y}/{DAY:%Y%m%d} Claude Code.md"
+    bad = note_folder / f"ai-dailies/{DAY:%Y}/{DAY:%Y%m%d} Claude Code.md"
     bad.write_bytes(b"\xff\xfe\x00broken")
 
     calls = offline(monkeypatch, answer)
@@ -776,15 +776,15 @@ def test_unreadable_daily_does_not_overwrite_existing_weekly_note(tmp_path, monk
 def test_dream_headings_ignore_old_weeks_without_memories(tmp_path):
     from tkn_genai_chat_note.ai_daily_context import dream_headings
 
-    cfg, vault = setup(tmp_path)
-    assert cfg.vault.ai_dreams is None
-    default_dream = vault / "ai-dreams/2026/2026-W45 AI.md"
+    cfg, note_folder = setup(tmp_path)
+    assert cfg.notes.ai_dreams is None
+    default_dream = note_folder / "ai-dreams/2026/2026-W45 AI.md"
     default_dream.parent.mkdir(parents=True, exist_ok=True)
     default_dream.write_text(
         "---\ntype: aiDream\n---\n\n## 残すべき学びの候補\n\n- AGENTS.md に 入口を追記する\n",
         encoding="utf-8",
     )
-    headings = dream_headings(cfg.vault, date(2026, 11, 10))
+    headings = dream_headings(cfg.notes, date(2026, 11, 10))
     assert headings == ""
 
 
@@ -815,13 +815,13 @@ def test_raw_drilldown_matches_archived_sha_after_live_file_moves_and_changes(tm
     run_ar.version(old_rel + ".zst", orig_bytes, encoding="zstd")
     run_ar.commit()
 
-    config_path, vault = configure(tmp_path)
+    config_path, note_folder = configure(tmp_path)
     doc = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     doc["chat_sources"]["codex"] = {
         "app": "codex", "source_id": "pc-codex", "mode": "auto",
         "root": str(codex_root), "archive": str(archive),
     }
-    doc["vault"]["dreams"] = {"target_action": ACTION}
+    doc["notes"]["dreams"] = {}
     config_path.write_text(yaml.safe_dump(doc), encoding="utf-8")
     cfg = load_app_config(explicit_path=config_path, cwd=tmp_path)
     build_ai_dailies(cfg, end=DAY, now=NOW, dry_run=False)
@@ -851,10 +851,10 @@ def test_raw_drilldown_matches_archived_sha_after_live_file_moves_and_changes(tm
 
 
 def test_action_counts_of_earlier_diaries_stay_out_once_actions_are_turned_off(tmp_path, monkeypatch):
-    cfg, vault = setup(tmp_path)
+    cfg, note_folder = setup(tmp_path)
     build_ai_dailies(cfg, end=DAY, now=NOW, dry_run=False)
-    diary(vault, DAY + timedelta(days=1), body=f"続けた [[{ACTION}]]")
-    age(next((vault / "ai-dailies").rglob("*Codex.md")))
+    diary(note_folder, DAY + timedelta(days=1), body=f"続けた [[{ACTION}]]")
+    age(next((note_folder / "ai-dailies").rglob("*Codex.md")))
     calls = offline(monkeypatch, answer)
 
     def payload():
@@ -865,7 +865,7 @@ def test_action_counts_of_earlier_diaries_stay_out_once_actions_are_turned_off(t
 
     totals, repeated = payload()
     assert totals["startedWithWork"] == totals["readActionBeforeWork"] == 1 and repeated
-    cfg.vault.actions.dir = None
+    cfg.notes.actions.dir = None
     totals, repeated = payload()
     assert totals["startedWithWork"] == totals["readActionBeforeWork"] == 0 and not repeated
     assert totals["actionPrereadRate"] is None and totals["lookups"] == 4
