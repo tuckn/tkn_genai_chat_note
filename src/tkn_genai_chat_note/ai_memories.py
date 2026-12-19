@@ -19,9 +19,9 @@ from .ai_dream_input import Row, week_name
 from .ai_dream_inventory import ROUTE, matches_change_chat
 from .config import AppConfig
 from .note_paths import safe_target
+from .process_settings import MEMORY_STAGING
 from .runtime import PipelineError
 
-INDEX = "AI Memory Index.md"
 KINDS = ("candidate", "hypothesis", "tendency", "fact")
 INVALID = re.compile(r'[<>:"/\\|?*#^\[\]\x00-\x1f\x7f-\x9f]')
 THIRD_PARTY = re.compile(r"(?:第三者|同僚|上司|部下|顧客|彼女|彼|[一-龥]{1,4}さん)(?:は|が|の性格|の好み)")
@@ -200,7 +200,7 @@ class MemoryPlan:
         self.before = self.current()
         self.files: dict[str, bytes] = {}
         self.notes: dict[str, Row] = {}
-        self.index: Row = {}
+        self.staging: Row = {}
         self.log: list[Row] = []
         self.changes: dict[str, Row] = {}
         ids: set[str] = set()
@@ -208,10 +208,10 @@ class MemoryPlan:
             meta, body, error = _frontmatter(b.decode("utf-8-sig"))
             if error:
                 raise DreamContractError(f"{name}: {error}")
-            if name == INDEX:
-                if meta.get("type") != "aiMemoryIndex":
-                    raise DreamContractError("index filename already in use")
-                self.index = meta
+            if name == MEMORY_STAGING:
+                if meta.get("type") != "aiMemoryStaging":
+                    raise DreamContractError("staging filename already in use")
+                self.staging = meta
                 continue
             if meta.get("type") != "aiMemory":
                 continue
@@ -361,7 +361,7 @@ class MemoryPlan:
         saved["fileHash"] = _sha256(self.files[name])
         labels = {"candidate": "配布候補", "hypothesis": "未確認の仮説", "fact": "事実", "tendency": "観察中"}
         self.changes[name] = {
-            "label": "索引から除外" if why else labels[meta["memoryKind"]],
+            "label": "仮置き場から除外" if why else labels[meta["memoryKind"]],
             "link": Path(name).stem,
             "action": action,
             "description": redact(why or meta["description"]),
@@ -679,20 +679,20 @@ class MemoryPlan:
         record["memoryChanges"] = list(self.changes.values())
         record["memoriesWritten"] = True
         record["inventoryCounts"] = dict(Counter(r["category"] for r in rows))
-        self._index()
+        self._staging()
 
-    def _index(self) -> None:
+    def _staging(self) -> None:
         meta = {
-            "type": "aiMemoryIndex",
+            "type": "aiMemoryStaging",
             "schemaVersion": "1.0.0",
-            "title": "AI Memory Index",
+            "title": "AI Memory Staging",
             "description": "採否待ち・観察中の記憶",
             "tags": [],
             "generator": self.generator,
             "reviewStatus": "unreviewed",
-            "created": self.index.get("created", self.stamp),
+            "created": self.staging.get("created", self.stamp),
             "updated": self.stamp,
-            "noteId": self.index.get("noteId", str(uuid4())),
+            "noteId": self.staging.get("noteId", str(uuid4())),
         }
         active = [n for n in self.notes.values() if n["meta"]["memoryStatus"] == "open"]
         lines = [""]
@@ -704,6 +704,6 @@ class MemoryPlan:
                     alias = INVALID.sub("_", m["title"])
                     desc = plain(m["description"])[: 32 if len(active) > 83 else 90]
                     lines.append(f"- [[{Path(n['name']).stem}|{alias}]] {desc}（{n['week']}）")
-        self.files[INDEX] = dump(meta, redact("\n".join(lines)) + "\n")
-        if len(self.files[INDEX].splitlines()) > 100:
-            self.warnings.append("memory index exceeds 100 lines: retained all open notes")
+        self.files[MEMORY_STAGING] = dump(meta, redact("\n".join(lines)) + "\n")
+        if len(self.files[MEMORY_STAGING].splitlines()) > 100:
+            self.warnings.append("memory staging note exceeds 100 lines: retained all open notes")

@@ -10,7 +10,7 @@ from typing import TypedDict
 
 from .action_notes import ActionNote, notes_lines
 from .ai_daily_text import redact
-from .process_settings import NotesSettings
+from .process_settings import MEMORY_STAGING, NotesSettings
 
 CARRY = re.compile(r"^##\s+持ち越し\s*$")
 TROUBLE = re.compile(r"^##\s+うまくいかなかったこと\s*$")
@@ -39,11 +39,11 @@ def previous_carry_texts(body: str) -> list[str]:
 
 
 def dream_headings(notes: NotesSettings, as_of: date) -> str:
-    """Only read the generated index. A later observation cannot inform a backfilled day."""
+    """Only read the generated staging note. A later observation cannot inform a backfilled day."""
     if not notes.ai_memories:
         return ""
     folder = notes.folder("ai_memories")
-    path = folder / "AI Memory Index.md"
+    path = folder / MEMORY_STAGING
     if not path.resolve().is_relative_to(folder.resolve()) or not path.is_file():
         return ""
     titles = []

@@ -156,7 +156,7 @@ when it is disabled). It calls no generative AI.
   evidence aliases in the input. Validation artifacts retain the full set of accepted references. An empty
   section reads なし. Configurable limits are in `processes.ai_dailies`. Only the day's conversation
   lines supply evidence. Linked Actions, yesterday's carryover and unresolved trouble, and titles of open
-  candidates and tendencies from the memory index (weeks closed before the diary date) supply up to 3,000 characters of reference context.
+  candidates and tendencies from the memory staging note (weeks closed before the diary date) supply up to 3,000 characters of reference context.
   Multi-day builds pass each resulting note to the next day, including in preview.
   `referenceOnly.previousCarryovers` assigns C1, C2, etc. in page order. Each item gets a dated
   status. An untouched item or one without current evidence drops out, and a resolved item may
@@ -337,11 +337,11 @@ noteId: "c8225a62-e2e3-4a30-943d-c14dd3e79327"
   Otherwise edits reset `reviewStatus` to `unreviewed`. Retirement sets `retired` and
   `decisionReason`. Only facts and tendencies can be retired by the CLI, including after
   `retire_after_weeks` ISO weeks without evidence. A merge retires the superseded originals.
-- `AI Memory Index.md` uses `type: aiMemoryIndex`, quoted schema version 1.0.0, title, description,
+- `AI Memory Staging.md` lists the memories that are still open. It uses `type: aiMemoryStaging`, quoted schema version 1.0.0, title, description,
   tags, generator, reviewStatus, created, updated and noteId. The CLI rebuilds the body with
   four level-two headings in candidate, hypothesis, tendency, fact order. Each open note has
   one line like `- [[stem|title]] description（2026-W50）`. Above 83 entries descriptions shrink
-  from 90 to 32 characters. A warning is emitted when the rendered index exceeds 100 lines. The 100-line target is soft to avoid
+  from 90 to 32 characters. A warning is emitted when the rendered note exceeds 100 lines. The 100-line target is soft to avoid
   retiring active notes solely for space.
 
 ### Inventory, journal and recovery

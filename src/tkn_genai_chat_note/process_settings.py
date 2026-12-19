@@ -300,6 +300,8 @@ class ActionSettings(BaseModel):
         return value
 
 
+# The generated list of the memories that are still open, in notes.ai_memories.dir.
+MEMORY_STAGING = "AI Memory Staging.md"
 SAMPLE_DATE = date(2026, 1, 2)
 SAMPLE_AGENT = "Claude Code"
 

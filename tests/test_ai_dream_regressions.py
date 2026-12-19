@@ -19,8 +19,9 @@ from tkn_genai_chat_note.ai_daily_generation import DailyProfile
 from tkn_genai_chat_note.ai_dream_evidence import WeekEvidence
 from tkn_genai_chat_note.ai_dream_generation import _supports_event, validate
 from tkn_genai_chat_note.ai_dream_input import WeekMetrics
-from tkn_genai_chat_note.ai_memories import INDEX, MemoryPlan, dump
+from tkn_genai_chat_note.ai_memories import MemoryPlan, dump
 from tkn_genai_chat_note.process_settings import (
+    MEMORY_STAGING,
     AiDailySettings,
     AiDreamsLocation,
     AiMemoriesLocation,
@@ -221,7 +222,7 @@ def test_diary_survives_disappearing_optional_index(tmp_path, monkeypatch):
     cfg, folder = project(tmp_path)
     folder.mkdir(parents=True)
     cfg.processes.ai_dailies.use_ai = True
-    index = folder / INDEX
+    index = folder / MEMORY_STAGING
     index.write_text("## candidate\n", encoding="utf8")
     original = Path.read_text
 
@@ -275,7 +276,7 @@ def test_rebuilding_past_week_only_adds_links_to_newer_memory(tmp_path, monkeypa
             "aiDailies": meta["aiDailies"],
             "updated": meta["updated"],
         }
-    assert (folder / INDEX).read_text(encoding="utf8").count("（2026-W46）") == 2
+    assert (folder / MEMORY_STAGING).read_text(encoding="utf8").count("（2026-W46）") == 2
     journal = read(cfg.processes.data_root / f"ai-dreams/records/2026/{WEEK}.json")
     reasons = [e["reason"] for e in journal["memoryOperations"]]
     assert reasons == ["newer evidence: links only"] * 3 + ["protected retirement"]
@@ -362,7 +363,7 @@ def test_fresh_rebuild_replaces_only_the_open_unedited_memories_the_week_added(t
     # The model is not shown the note it would otherwise see and match.
     shown = [p["memories"] for _, _, p in calls if "memories" in p]
     assert shown and all("入口" not in json.dumps(m, ensure_ascii=False) for m in shown)
-    preview_index = Path(preview["reportPath"]).parent / "notes/ai-memories" / INDEX
+    preview_index = Path(preview["reportPath"]).parent / "notes/ai-memories" / MEMORY_STAGING
     assert gone.stem not in preview_index.read_text(encoding="utf8")
 
     refresh(cfg)
@@ -375,7 +376,7 @@ def test_fresh_rebuild_replaces_only_the_open_unedited_memories_the_week_added(t
     assert backup.read_bytes() == before
     text = (cfg.notes.root / f"ai-dreams/2026/{WEEK} AI.md").read_text(encoding="utf8")
     assert f"[[{gone.stem}]]" not in text
-    assert gone.stem not in (folder / INDEX).read_text(encoding="utf8")
+    assert gone.stem not in (folder / MEMORY_STAGING).read_text(encoding="utf8")
     ownership = read(cfg.processes.state_root / "ai-dreams/memory-ownership.json")
     assert first[gone]["noteId"] not in ownership
 
@@ -604,7 +605,7 @@ def test_fixed_memory_folder_is_reserved(location):
 def test_resolved_week_and_index_collision_leaves_no_journal(tmp_path, monkeypatch, dry):
     cfg, _ = project(tmp_path)
     cfg.notes.ai_memories = AiMemoriesLocation(dir="weeks/2026/W45")
-    cfg.notes.ai_dreams = AiDreamsLocation(dir="weeks/{isoyear}/W{isoweek:02d}", filename=INDEX)
+    cfg.notes.ai_dreams = AiDreamsLocation(dir="weeks/{isoyear}/W{isoweek:02d}", filename=MEMORY_STAGING)
     calls = offline(monkeypatch, model([op()]))
     with pytest.raises(PipelineError, match="overlap"):
         run(cfg, dry_run=dry)
@@ -619,13 +620,13 @@ def test_resolved_week_and_index_collision_leaves_no_journal(tmp_path, monkeypat
 def test_colliding_planned_notes_are_rejected_before_publication(tmp_path, monkeypatch, dry):
     cfg, folder = project(tmp_path)
     offline(monkeypatch, model([op()]))
-    real_index = MemoryPlan._index
+    real_staging = MemoryPlan._staging
 
     def duplicate(plan):
-        real_index(plan)
-        plan.files[INDEX.lower()] = b"another note"
+        real_staging(plan)
+        plan.files[MEMORY_STAGING.lower()] = b"another note"
 
-    monkeypatch.setattr(MemoryPlan, "_index", duplicate)
+    monkeypatch.setattr(MemoryPlan, "_staging", duplicate)
     with pytest.raises(PipelineError, match="overlap"):
         run(cfg, dry_run=dry)
     assert not folder.exists()

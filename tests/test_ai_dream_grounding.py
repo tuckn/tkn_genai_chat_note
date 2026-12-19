@@ -12,7 +12,8 @@ from tkn_genai_chat_note.ai_daily_generation import DailyProfile
 from tkn_genai_chat_note.ai_dream_generation import DreamContractError, validate
 from tkn_genai_chat_note.ai_dream_inventory import _rank
 from tkn_genai_chat_note.ai_dreams import _brief, body, fit
-from tkn_genai_chat_note.ai_memories import INDEX, MemoryPlan
+from tkn_genai_chat_note.ai_memories import MemoryPlan
+from tkn_genai_chat_note.process_settings import MEMORY_STAGING
 
 
 def test_model_grounding_and_classification_contract():
@@ -205,7 +206,7 @@ def test_long_destination_still_names_its_document(destination, width, shown):
     assert line == "説明" + shown
 
 
-def test_index_warns_at_actual_line_boundary(tmp_path):
+def test_staging_warns_at_actual_line_boundary(tmp_path):
     item = plan(tmp_path)
     for i in range(84):
         item.notes[str(i)] = {
@@ -214,8 +215,8 @@ def test_index_warns_at_actual_line_boundary(tmp_path):
             "week": "2026-W45",
         }
         if i in (82, 83):
-            item._index()
-            raw = item.files[INDEX].decode()
+            item._staging()
+            raw = item.files[MEMORY_STAGING].decode()
             assert len(raw.splitlines()) == i + 18
             assert bool(item.warnings) == (i == 83)
             assert _frontmatter(raw)[1].count("- [[") == i + 1

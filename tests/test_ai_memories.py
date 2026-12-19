@@ -14,10 +14,10 @@ from tkn_genai_chat_note.action_notes import _frontmatter
 from tkn_genai_chat_note.ai_daily_context import dream_headings
 from tkn_genai_chat_note.ai_dream_inventory import CATEGORIES
 from tkn_genai_chat_note.ai_dreams import build_ai_dreams
-from tkn_genai_chat_note.ai_memories import INDEX, filename
+from tkn_genai_chat_note.ai_memories import filename
 from tkn_genai_chat_note.cli import main
 from tkn_genai_chat_note.config import load_app_config
-from tkn_genai_chat_note.process_settings import AiMemoriesLocation, MemorySourceSettings
+from tkn_genai_chat_note.process_settings import MEMORY_STAGING, AiMemoriesLocation, MemorySourceSettings
 from tkn_genai_chat_note.runtime import PipelineError
 
 
@@ -85,7 +85,7 @@ def run(cfg, **kw):
 
 
 def memories(folder):
-    return {p: _frontmatter(p.read_text(encoding="utf8"))[0] for p in folder.glob("*.md") if p.name != INDEX}
+    return {p: _frontmatter(p.read_text(encoding="utf8"))[0] for p in folder.glob("*.md") if p.name != MEMORY_STAGING}
 
 
 def refresh(cfg):
@@ -101,12 +101,12 @@ def test_preview_and_natural_keys(tmp_path, monkeypatch):
     preview = run(cfg, dry_run=True)
     assert preview["complete"] and not folder.exists()
     assert all("changes" not in payload for _, _, payload in calls)
-    assert (Path(preview["reportPath"]).parent / "notes/ai-memories" / INDEX).exists()
+    assert (Path(preview["reportPath"]).parent / "notes/ai-memories" / MEMORY_STAGING).exists()
     report = run(cfg)
     assert report["cacheHits"] == len(calls) == 3 and report["modelCalls"] == 0
     notes = memories(folder)
     assert len(notes) == 4 and action.read_bytes() == before
-    index = (folder / INDEX).read_text(encoding="utf8")
+    index = (folder / MEMORY_STAGING).read_text(encoding="utf8")
     assert index.index("## candidate") < index.index("## hypothesis") < index.index("## tendency")
     assert index.count("- [[") == 4
     assert dream_headings(cfg.notes, NEXT.date()).splitlines() == ["入口_____", "参照"]
@@ -172,7 +172,7 @@ def test_closed_and_human_edited(tmp_path, monkeypatch):
     assert edited.read_bytes().split(b"---\n", 2)[2] == before[3].split(b"---\n", 2)[2]
     assert memories(folder)[edited]["reviewStatus"] == "accepted"
     assert len(memories(folder)[edited]["aiDailies"]) == 2
-    assert (folder / INDEX).read_text(encoding="utf8").count("- [[") == 1
+    assert (folder / MEMORY_STAGING).read_text(encoding="utf8").count("- [[") == 1
 
 
 def test_two_limits_aging_promotion_and_alert(tmp_path, monkeypatch):
@@ -257,7 +257,7 @@ def test_batch_recovery_and_no_action_writes(tmp_path, monkeypatch):
     replace = ai_dreams._replace_if_unchanged
 
     def crash(p, b, old):
-        if p.name == INDEX:
+        if p.name == MEMORY_STAGING:
             raise OSError("interrupted")
         return replace(p, b, old)
 
@@ -267,9 +267,9 @@ def test_batch_recovery_and_no_action_writes(tmp_path, monkeypatch):
     assert len(memories(folder)) == 1
     monkeypatch.setattr(ai_dreams, "_replace_if_unchanged", replace)
     run(cfg, week="2026-W44", dry_run=True)
-    assert not (folder / INDEX).exists()
+    assert not (folder / MEMORY_STAGING).exists()
     run(cfg, week="2026-W44")
-    assert (folder / INDEX).is_file() and action.read_bytes() == before
+    assert (folder / MEMORY_STAGING).is_file() and action.read_bytes() == before
     cfg.notes.ai_memories = AiMemoriesLocation(dir=cfg.notes.actions.dir)
     refresh(cfg)
     with pytest.raises(PipelineError, match="actions"):
@@ -308,7 +308,7 @@ def test_merge_retire_and_unknown_ids(tmp_path, monkeypatch):
     assert report["complete"] and sorted(memories(folder)) == paths
     assert [memories(folder)[p]["memoryStatus"] for p in paths] == ["open", "retired", "retired"]
     assert "統合" in memories(folder)[paths[1]]["decisionReason"]
-    assert (folder / INDEX).read_text(encoding="utf8").count("- [[") == 1
+    assert (folder / MEMORY_STAGING).read_text(encoding="utf8").count("- [[") == 1
     record = read(cfg.processes.data_root / f"ai-dreams/records/2026/{WEEK}.json")
     assert record["memoryOperations"][-1]["reason"] == "unknown target"
 

@@ -9,6 +9,8 @@ Git で独立したバージョン更新を確認できない 0.19.x、0.26.x、
 
 ## Unreleased
 
+- Rename the generated list of open memories from `AI Memory Index.md` to `AI Memory Staging.md`, because it never listed every memory, only the ones waiting for a decision or still observed. Its `type` is now `aiMemoryStaging`, and the weekly note says 仮置き場から除外 for a memory that left the list. The old file is not converted: rename it and change its `type` and `title` to keep its `noteId`, or delete it; the next weekly build writes the new one. If an interrupted weekly build left `note-edit.json` in the state folder, finish it with the earlier version first. Until then the diary gets no memory titles. Entries below use the earlier name.
+
 - Memory note contract: an adopted memory now also records why the person decided so in `decisionReason`. Before, only a rejected one did. The CLI neither writes nor requires the reason of a decision, so no command changes; a tool that records decisions should now fill it for both.
 
 - Configure each note folder independently, including folders on other drives and UNC shares.

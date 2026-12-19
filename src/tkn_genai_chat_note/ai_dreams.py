@@ -34,14 +34,14 @@ from .ai_dream_input import (
     week_name,
 )
 from .ai_dream_inventory import CATEGORIES, organize
-from .ai_memories import INDEX, MemoryPlan
+from .ai_memories import MemoryPlan
 from .api_inference import ApiClient
 from .config import AppConfig
 from .generation_usage import usage_totals
 from .locks import exclusive_lock
 from .note_paths import calendar_files, check_files, check_outputs, preview_path, safe_target
 from .path_text import PathText
-from .process_settings import AiDreamsLocation, _has_field
+from .process_settings import MEMORY_STAGING, AiDreamsLocation, _has_field
 from .runtime import PipelineError, atomic_write_bytes, atomic_write_json
 
 LOGGER = logging.getLogger(__name__)
@@ -549,8 +549,8 @@ def _build_week(
     hidden = (
         frozenset(
             contained(plan.root, name)
-            # The index on disk still names what is taken out.
-            for name in [*plan.removed, *plan.hidden, *([INDEX] if plan.removed else [])]
+            # The staging note on disk still names what is taken out.
+            for name in [*plan.removed, *plan.hidden, *([MEMORY_STAGING] if plan.removed else [])]
         )
         if plan
         else frozenset()

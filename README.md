@@ -3,7 +3,7 @@
 `tkn-genai-chat-note` は、Codex・Claude Codeの会話ログ（各アプリの保存場所、または [tkn-genai-chat-archiver](https://github.com/tuckn/tkn_genai_chat_archiver) のアーカイブ）を読み、AIの日記、週の振り返りと、必要に応じて記憶のノートを作るCLIです。
 
 > [!NOTE]
-> 役割を作り替えている途中です（[設計案](docs/design/role-redesign_ja.md)）。AIの日記と週次の振り返りを生成できます。週の学びは記憶の索引から確認できます。Actionへの配布や採否は本人が会話で行います。
+> 役割を作り替えている途中です（[設計案](docs/design/role-redesign_ja.md)）。AIの日記と週次の振り返りを生成できます。週の学びは記憶の仮置き場から確認できます。Actionへの配布や採否は本人が会話で行います。
 
 ## 1. これは何か
 
@@ -20,7 +20,7 @@
 | 0. 準備 | 名前の変更、`scheduled-run` から期間レビューを外す、生成AIの接続を `genai_profiles` に移す、会話の要点、会話とActionの対応づけの試行 | 0.48.0で一部（下の注） |
 | 1. Actionの照合 | 会話とActionの対応づけ | 始める前の準備（読む場所の `mode`、会話の要点のcache、根拠ID）だけ0.50.0で実装 |
 | 2. AIの日記 | AIの側の記録を1日1ファイルで作る | 既定は段階2b（根拠を検証して5節に抽出）。`--no-ai` で段階2aの会話一覧と数え上げ |
-| 3. dreams | AIの日記の1週間分を振り返り、残すべき学びの候補を出す | `ai-dreams build` で週次ノートと任意の記憶・索引を生成 |
+| 3. dreams | AIの日記の1週間分を振り返り、残すべき学びの候補を出す | `ai-dreams build` で週次ノートと任意の記憶・仮置き場を生成 |
 | 4. 片付け | 期間レビュー・Raw取得・旧profileを外す | 未実装 |
 
 注：今できるのは、名前の変更、`scheduled-run` の変更、`genai_profiles`、会話の要点、会話とActionの対応づけの試行（`actions link --dry-run`、[3.1節](#31-会話とactionを対応づける試行)）、AIの日記（`ai-dailies build`、[3.2節](#32-aiの日記を作る)）、週次の振り返り（3.7節）です。
@@ -64,7 +64,7 @@
 | 週報（週の振り返り、週のノート） | `ai-dreams build` | 終わった週の日記 | `notes.ai_dreams` |
 | 記憶（Memory） | `ai-dreams build`（週報と同じ実行） | 週報の気づき、各アプリのMemoryの変更 | `notes.ai_memories`（設定したときだけ） |
 
-ここでいう「記憶」は、このCLIが1件1ファイルで置くノートです。Claude CodeやCodexが自分で持つMemoryは「各アプリのMemory」と書き、このCLIは読むだけです。
+ここでいう「記憶」は、このCLIが1件1ファイルで置くノートです。Claude CodeやCodexが自分で持つMemoryは「各アプリのMemory」と書き、このCLIは読むだけです。「記憶の仮置き場」は、このCLIが作る一覧のノート `AI Memory Staging.md` です。まだ採否の決まっていない候補・仮説と、観察中の傾向・事実だけを載せます。
 
 図は、生成AIを使う本番の実行を表します。`--dry-run` ではノートを変更せず、プレビューを `processes.state_root` に書きます。
 
@@ -78,7 +78,7 @@ sequenceDiagram
     participant Mem as 各アプリのMemory
     participant Tasks as Action
     participant Diary as AIの日記
-    participant Index as 記憶の索引
+    participant Staging as 記憶の仮置き場
     participant AI as 生成AI
     participant Data as data_root<br/>state_root
 
@@ -100,8 +100,8 @@ sequenceDiagram
         else 会話がある
             Note over CLI: 検索の繰り返し・読み込みの失敗などを数える
             CLI->>Diary: 既存の日記と前日分を読む
-            opt 記憶の索引があるとき
-                CLI->>Index: 候補と傾向の題を読む
+            opt 記憶の仮置き場があるとき
+                CLI->>Staging: 候補と傾向の題を読む
             end
             CLI->>AI: 当日の会話と数え上げに、参考情報を添える
             AI-->>CLI: 5節の項目と根拠
@@ -122,7 +122,7 @@ sequenceDiagram
     end
 ```
 
-- 日記の主な材料は当日の会話です。前日の日記の持ち越しと未解決のつまずき、対応するAction、記憶の索引から取った題は、合わせて最大3,000文字の参考情報です。各アプリのMemoryやその変更記録は、日記を書く生成AIには渡しません。
+- 日記の主な材料は当日の会話です。前日の日記の持ち越しと未解決のつまずき、対応するAction、記憶の仮置き場から取った題は、合わせて最大3,000文字の参考情報です。各アプリのMemoryやその変更記録は、日記を書く生成AIには渡しません。
 - 生成AIが書くのは「今日やったこと」「うまくいったこと」「うまくいかなかったこと」「本人から学んだこと」「持ち越し」の5節です。「記憶に残したこと」は、変更記録からCLIが書きます。
 - 同じ入力の応答がキャッシュにあれば、生成AIを呼びません。キャッシュの応答も、使う前に照合します。
 - 本人が消した・移した日記は、書き直しません。読めない会話があるときや、本人が変えてから30分以内のときは、既存の日記に触らず次の実行に回します。
@@ -138,7 +138,7 @@ sequenceDiagram
     participant Tasks as Action
     participant Diary as AIの日記
     participant Weekly as 週報
-    participant Store as 記憶と索引
+    participant Store as 記憶と仮置き場
     participant Data as data_root
     participant AI as 生成AI
     participant Log as 会話ログ
@@ -171,7 +171,7 @@ sequenceDiagram
             Note over CLI: 何も書かず、次の実行に回す
         else 変わっていない
             opt 記憶を使うとき
-                CLI->>Store: 記憶と索引を書く
+                CLI->>Store: 記憶と仮置き場を書く
             end
             CLI->>Weekly: 週報を書く
             CLI->>Data: 週の記録を残す（翌週の材料）
@@ -216,7 +216,7 @@ sequenceDiagram
     CLI->>AI: 週報の気づき、Memoryの変更、正本の抜粋、日記を渡す
     AI-->>CLI: Memoryの変更の区分と、記憶の追加・更新・統合などの案
     Note over CLI: 根拠、重複、件数の上限、採否済みかを確かめる
-    CLI->>Store: 通った案を1件1ファイルで書き、索引を作り直す
+    CLI->>Store: 通った案を1件1ファイルで書き、仮置き場を作り直す
     Note over CLI,Store: ここまでが週報と同じ実行
 
     User->>Store: 候補・仮説と、その根拠を読む
@@ -230,10 +230,10 @@ sequenceDiagram
     end
 
     Note over CLI,Store: 次の週の実行
-    CLI->>Store: 採否を読み、openの記憶だけを索引に載せる
+    CLI->>Store: 採否を読み、openの記憶だけを仮置き場に載せる
 ```
 
-- 記憶の種類は4つです。`candidate`（正本を変える候補）と `hypothesis`（本人についての未確認の推測）は、本人の採否を待ちます。`tendency`（傾向）と `fact`（事実）は観察を続け、8週（既定）根拠が増えなければ索引から外します。
+- 記憶の種類は4つです。`candidate`（正本を変える候補）と `hypothesis`（本人についての未確認の推測）は、本人の採否を待ちます。`tendency`（傾向）と `fact`（事実）は観察を続け、8週（既定）根拠が増えなければ仮置き場から外します。
 - 各アプリのMemoryの変更は、区分が `share`・`conflict`・`action-gap` なら候補、`inference` なら仮説の材料になります。`already` と `app-only` は件数だけを週報に載せます。
 - CLIは正本を書き換えません。採った内容は、本人か、本人と会話するAIが正本に書きます。採った・却下した記憶と同じ内容は、出し直しません。
 - 本人が本文を変えた記憶には、根拠のリンクと更新日時だけを足します。
@@ -431,7 +431,7 @@ tkn-genai-chat-note ai-dailies build --date 2026-11-06 --days 7
 
 既定では、設定した生成AIに当日の会話を渡し、作業中のつまずき、訂正・拒否、本人の判断基準、持ち越しを抽出します。レビューなどのサブ呼び出しは、作業フォルダ・対応Action・時間帯から親作業にまとめます。生成AIが書く本文は固定5節・2,000文字以内です。各項目には当日会話の根拠を付け、本人の引用は元の発言と照合します。
 
-`--days` は古い日から進み、前日分の持ち越しと未解決のつまずきを翌日の参考にします（エージェント別モードではエージェントごとに独立して連鎖します）。`notes.ai_memories.dir` を設定すると、記憶の索引から、対象日より前に締まった週までの候補・傾向の題も使います。対応Actionを含め、参考情報は合計3,000文字までです。
+`--days` は古い日から進み、前日分の持ち越しと未解決のつまずきを翌日の参考にします（エージェント別モードではエージェントごとに独立して連鎖します）。`notes.ai_memories.dir` を設定すると、記憶の仮置き場から、対象日より前に締まった週までの候補・傾向の題も使います。対応Actionを含め、参考情報は合計3,000文字までです。
 
 接続先はエージェント別設定 `processes.ai_dailies.agent_profiles.<agent>`、未設定時は `processes.ai_dailies.genai_profile`、省略時は `generation.genai_profile` です。`--profile`・`--model`・`--reasoning-effort` でその実行だけ変更できます（`--profile` は `agent_profiles` より優先します）。`--dry-run` も同じモデルを呼び出します。`--no-cache` は日記の生成キャッシュを無効にします。
 
@@ -546,7 +546,7 @@ tkn-genai-chat-note ai-dreams build
 
 週を省略すると、設定のタイムゾーンで直近の終了済みISO週が対象です。複数週は古い順に処理します。各エージェントの日記と統合版をまとめ、前週の仮説を当週の日記で検証して、週ごとに1枚のノートを書きます。日記がない週はスキップします。
 
-週のノートには「繰り返したつまずきとその原因」「本人について分かったこと（推測）」「記憶に置いたこと」を残します。既定では週のノートだけを作り、最後の節に短い気づきを書きます。次の設定例は、記憶と索引、各アプリのMemoryの棚卸しも有効にします。既存の設定の各節に項目を足してください。`notes.root` を省く場合は、`ai_memories.dir` と `self_notes` にも絶対パスを使います。
+週のノートには「繰り返したつまずきとその原因」「本人について分かったこと（推測）」「記憶に置いたこと」を残します。既定では週のノートだけを作り、最後の節に短い気づきを書きます。次の設定例は、記憶と仮置き場、各アプリのMemoryの棚卸しも有効にします。既存の設定の各節に項目を足してください。`notes.root` を省く場合は、`ai_memories.dir` と `self_notes` にも絶対パスを使います。
 
 ```yaml
 schema_version: "13.0.0"
@@ -571,12 +571,12 @@ processes:
 - 毎日の `ai-dailies build` が残した変更記録を全件読み、変更されたMemoryの現本文、正本の目次・抜粋、既存の記憶を生成AIに渡します。送信してよいファイルだけを指定してください。`reference_files` と `self_notes` には、絶対パス、ホームからのパス、または `notes.root` からの相対パスでMarkdownのglobを書きます。`instruction_files` の対象は基準フォルダ内だけで、基準フォルダを省くと対象はありません。`memory_sources` を省くと棚卸しはありません。
 - `notes.dreams.hypothesis_target` は、本人についての仮説を認めたときの置き場所です。仮説の記憶の `proposedTarget` にそのまま書きます。ノートの基準フォルダからの相対パスか、置き場所の呼び名を1行で書きます。既定は「本人についてのノート」です。
 - `notes.dreams.project_files` の既定は空です。送信してよい場合だけ、例えば `["AGENTS.md", "CLAUDE.md", "README.md", "docs/**/*.md"]` を指定します。Claude Codeの会話記録から元の作業フォルダを一意に確認でき、今も存在するときだけ、その直下を起点に相対globで該当プロジェクトのMarkdownを探します。
-- `AI Memory Index.md` に、採否待ちの候補・仮説、観察中の傾向、事実が並びます。1件1ファイルで、配り先と採否を[Frontmatterに記録](docs/reference/data-contract.md#weekly-reflections-and-memory-notes)します。週のノートには変更へのリンク、短い説明、候補の配り先、区分別の件数を載せます。索引が100行を超えたら全件を残して警告します。棚卸しから作った記憶の「根拠」には元のMemoryのエージェント・プロジェクト（不明なら取得元）・名前と、変更記録にある会話IDを載せます。採否を付けても以前の週の記録は変わりません。
-- 新規候補は週5件、未決10件までです。未決候補があり、記憶を出力した直近4週に採用も却下もないときだけ警告します。8週根拠が増えなかった事実・傾向は索引から外し、ファイルを残します。本人が本文を直した記憶には根拠リンクと更新日時だけを反映します。
+- `AI Memory Staging.md` に、採否待ちの候補・仮説、観察中の傾向、事実が並びます。1件1ファイルで、配り先と採否を[Frontmatterに記録](docs/reference/data-contract.md#weekly-reflections-and-memory-notes)します。週のノートには変更へのリンク、短い説明、候補の配り先、区分別の件数を載せます。仮置き場が100行を超えたら全件を残して警告します。棚卸しから作った記憶の「根拠」には元のMemoryのエージェント・プロジェクト（不明なら取得元）・名前と、変更記録にある会話IDを載せます。採否を付けても以前の週の記録は変わりません。
+- 新規候補は週5件、未決10件までです。未決候補があり、記憶を出力した直近4週に採用も却下もないときだけ警告します。8週根拠が増えなかった事実・傾向は仮置き場から外し、ファイルを残します。本人が本文を直した記憶には根拠リンクと更新日時だけを反映します。
 - `--no-memories` と旧名 `--no-proposals` は週のノートだけを作ります。記憶を定期生成するときは、この引数を外します。`--no-raw-drilldown` は原文照会を省きます。生成は週4回までで、`--no-cache` は週次応答のcacheの読み書きを止めます。
 - `--fresh` は1週ずつ（`--weeks` なし）使い、作り直す週がこれまでに追加した記憶のうち、処理が書いたまま本人が本文もFrontmatterも直しておらず、採否待ち（`open`）で、後の週が触れていないものを外してから、日記から記憶を作り直します。外した記憶は生成AIに見せず、重複の照合にも使わないので、作り直しの結果は前の記憶に吸収されません。dry-runでは外す予定を `report.json` の `wouldRemoveMemories` に、本番では外した記憶を `removedMemories` に載せます。本番では外した記憶のファイルを消し、控えを `processes.state_root/ai-dreams/removed/` に残します。採否を付けた記憶、本人が直した記憶、ほかの週の記憶は残ります。
 - `--profile <名前>` は、その実行だけ `genai_profiles` の別のプロファイルで週の振り返りを作ります。`processes.ai_dreams.genai_profile` より優先します。モデルごとの違いを見るときは、`--fresh --dry-run` とプロファイルを替えて実行し、プレビューを比べます。
-- `--dry-run` はノートを変えず、`processes.state_root/ai-dreams/<run-id>/notes/` に週と記憶と索引のプレビューを出します。実行フォルダには `report.json`、週別の記録、検証結果も残ります。複数週のプレビューも前週の状態を引き継ぎます。
+- `--dry-run` はノートを変えず、`processes.state_root/ai-dreams/<run-id>/notes/` に週と記憶と仮置き場のプレビューを出します。実行フォルダには `report.json`、週別の記録、検証結果も残ります。複数週のプレビューも前週の状態を引き継ぎます。
 
 棚卸しは上から順に最初に当たる区分を採ります。別プロジェクト・取得元の同名・同内容のファイルと更新日時、元フォルダの有無（不明を含む）をCLIが調べます。同じ本文の写しは日時が違っても代表と同じ区分で1件ずつ記録し、記憶はまとめます。週の上限で見送っても週のJSONに理由が残ります。
 

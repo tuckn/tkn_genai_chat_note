@@ -307,7 +307,7 @@ def test_chained_context_is_date_scoped_and_only_contains_selected_sections(tmp_
     dreams = note_folder / "ai-dreams/2026"
     dreams.mkdir(parents=True)
     (note_folder / "memories").mkdir()
-    (note_folder / "memories/AI Memory Index.md").write_text(
+    (note_folder / "memories/AI Memory Staging.md").write_text(
         "## candidate\n- [[link|候補44]] 詳細は不要（2026-W44）\n- [[late|候補46]] 後日（2026-W46）\n"
         "## fact\n- [[fact|候補40]] 対象外（2026-W40）\n", encoding="utf-8")
     action = note_folder / "notes/actions/2026" / f"{ACTION}.md"
@@ -645,7 +645,7 @@ def test_codex_review_regressions(tmp_path, monkeypatch):
     doc = yaml.safe_load(path.read_text(encoding="utf-8"))
     doc["notes"]["ai_memories"] = {"dir": "memories"}
     path.write_text(yaml.safe_dump(doc), encoding="utf-8")
-    dream = note_folder / "memories/AI Memory Index.md"
+    dream = note_folder / "memories/AI Memory Staging.md"
     dream.parent.mkdir(parents=True)
     dream.write_text("## tendency\n- [[ref|AGENTS.mdに事前確認手順を足す]] 内容（2026-W44）\n", encoding="utf-8")
     config = load_app_config(explicit_path=path, cwd=tmp_path)
@@ -882,7 +882,7 @@ def test_retroactive_diary_excludes_same_week_dreams_and_future_action_logs(tmp_
     dreams.mkdir(parents=True)
     # DAY is 2026-11-04 (Wednesday of 2026-W45). W44 closed 2026-11-01; W45 closes 2026-11-08.
     (note_folder / "memories").mkdir()
-    (note_folder / "memories/AI Memory Index.md").write_text(
+    (note_folder / "memories/AI Memory Staging.md").write_text(
         "## candidate\n- [[a|候補44]] 概要（2026-W44）\n- [[b|候補45]] 概要（2026-W45）\n", encoding="utf-8")
     action = note_folder / "notes/actions/2026" / f"{ACTION}.md"
     with action.open("a", encoding="utf-8") as f:

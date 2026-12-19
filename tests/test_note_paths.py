@@ -11,10 +11,10 @@ from test_ai_memories import memories, model, op, run
 
 from tkn_genai_chat_note.action_links import link_actions
 from tkn_genai_chat_note.ai_dailies import build_ai_dailies
-from tkn_genai_chat_note.ai_memories import INDEX
 from tkn_genai_chat_note.config import load_app_config
 from tkn_genai_chat_note.note_paths import preview_path
 from tkn_genai_chat_note.process_settings import (
+    MEMORY_STAGING,
     AiDailySettings,
     AiDreamsLocation,
     AiMemoriesLocation,
@@ -97,7 +97,7 @@ def test_independent_folders_and_previews(tmp_path, monkeypatch):
     later.write_bytes(note.read_bytes())
     result = run(cfg, week="2026-W46")
     assert result["complete"] and len(memories(ideas)) == 1
-    assert not any(line.startswith("- [[") for line in (ideas / INDEX).read_text("utf8").splitlines())
+    assert not any(line.startswith("- [[") for line in (ideas / MEMORY_STAGING).read_text("utf8").splitlines())
 
 
 def test_same_keys_after_switch_and_resume(tmp_path, monkeypatch):
@@ -353,7 +353,7 @@ def test_shared_output_parents(tmp_path, monkeypatch, layout):
     assert report["complete"]
     assert Path(day["notePath"]).is_file()
     assert (root / report["weeks"][0]["noteKey"]).is_file()
-    assert (root / cfg.notes.ai_memories.dir / INDEX).is_file()
+    assert (root / cfg.notes.ai_memories.dir / MEMORY_STAGING).is_file()
 
 
 @pytest.mark.parametrize("kind", ["dailies", "ai_dailies", "ai_dreams"])
