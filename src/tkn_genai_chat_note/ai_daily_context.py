@@ -103,7 +103,9 @@ class DiaryContext:
 def diary_context(previous: str, dreams: str, actions: list[ActionNote], limit: int,
                   as_of: date | None = None) -> DiaryContext:
     summaries = [
-        "\n".join([f"{a.title} ({a.status})", *a.goal_lines, *a.notes_as_of(as_of)])
+        "\n".join([f"{a.title} ({a.status})", *a.goal_lines,
+                   *([f"次に行うこと: {step}"] if (step := a.next_step_as_of(as_of)) else []),
+                   *a.notes_as_of(as_of)])
         for a in actions
     ]
     parts = [redact(f"{label}\n{value}") for label, value in (

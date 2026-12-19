@@ -312,7 +312,8 @@ def test_chained_context_is_date_scoped_and_only_contains_selected_sections(tmp_
         "## fact\n- [[fact|候補40]] 対象外（2026-W40）\n", encoding="utf-8")
     action = note_folder / "notes/actions/2026" / f"{ACTION}.md"
     with action.open("a", encoding="utf-8") as f:
-        f.write("## Goal\n目標1\n目標2\n目標3\n目標4\n## Log\n" + "\n".join(f"ログ{i}" for i in range(8)))
+        f.write("## Goal\n目標1\n目標2\n目標3\n目標4\n目標5\n目標6\n目標7\n"
+                "## Log\n" + "\n".join(f"ログ{i}" for i in range(8)))
     seed = note_folder / "ai-dailies/2026/20261102 AI.md"
     seed.parent.mkdir(parents=True)
     seed.write_text("## 今日やったこと\n昨日だけの事実\n## 持ち越し\n初日の種\n## うまくいかなかったこと\n"
@@ -341,9 +342,9 @@ def test_chained_context_is_date_scoped_and_only_contains_selected_sections(tmp_
     first, second = first["notes"], second["notes"]
     assert "未解決の原因" in first
     assert "候補44" in first and "候補44" in second
-    assert "目標3" in second and "ログ3" in second and "ログ7" in second
+    assert "目標6" in second and "ログ3" in second and "ログ7" in second
     assert all(s not in first + second for s in ("候補40", "候補46", "詳細は不要", "解決済みの問題",
-                                                 "昨日だけの事実", "目標4", "ログ2", "対象外", "修正済み"))
+                                                 "昨日だけの事実", "目標7", "ログ2", "対象外", "修正済み"))
     assert "前日の作業" not in [e["text"] for g in calls[1][2]["workGroups"] for e in g["evidence"]]
     assert len(second) <= 3000 and (not dry_run or tree(note_folder) == before)
     second_note = Path(result["days"][1].get("previewPath") or note_folder / NOTE)

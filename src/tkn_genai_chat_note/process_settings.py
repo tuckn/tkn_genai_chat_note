@@ -202,6 +202,8 @@ class ActionFrontmatter(BaseModel):
     created: str | None = "created"
     started: str | None = "started"
     completed: str | None = "completed"
+    # What comes next, as one line; background for the AI's diary.
+    next_step: str | None = "nextStep"
 
 
 class ActionStatuses(BaseModel):

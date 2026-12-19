@@ -9,6 +9,11 @@ Git で独立したバージョン更新を確認できない 0.19.x、0.26.x、
 
 ## Unreleased
 
+- The diary and the weekly memory check now read more of an Action's Goal, and the diary also sees its next step.
+  - A line that only labels the items below it (`- **To-Be**:`) no longer uses up a Goal line. It joins its first item (`- To-Be: ...`), and a label without items is left out. Up to 6 lines are read instead of 3.
+  - The diary's background includes the Action's `nextStep`. The Frontmatter keeps only the latest value, so it is left out when the Action is closed, has no `updated`, or was updated after the diary's date. `notes.actions.frontmatter.next_step` names another key, or null to ignore it.
+  - The background stays within 3,000 characters in total, so a day with many Actions still leaves out the later ones. Diaries already written do not change until they are built again.
+
 - Rename the generated list of open memories from `AI Memory Index.md` to `AI Memory Staging.md`, because it never listed every memory, only the ones waiting for a decision or still observed. Its `type` is now `aiMemoryStaging`, and the weekly note says 仮置き場から除外 for a memory that left the list. The old file is not converted: rename it and change its `type` and `title` to keep its `noteId`, or delete it; the next weekly build writes the new one. If an interrupted weekly build left `note-edit.json` in the state folder, finish it with the earlier version first. Until then the diary gets no memory titles. Entries below use the earlier name.
 
 - Memory note contract: an adopted memory now also records why the person decided so in `decisionReason`. Before, only a rejected one did. The CLI neither writes nor requires the reason of a decision, so no command changes; a tool that records decisions should now fill it for both.

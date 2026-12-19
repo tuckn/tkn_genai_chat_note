@@ -170,6 +170,7 @@ notes:
       created: created  # The AI's diary picks Actions as they were on a conversation's dates.
       started: started
       completed: completed
+      next_step: nextStep  # What comes next (one line); background for the AI's diary.
     statuses:
       in_progress: [InProgress]
       not_started: [NotStarted]

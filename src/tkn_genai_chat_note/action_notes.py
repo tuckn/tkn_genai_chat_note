@@ -23,6 +23,11 @@ from .runtime import PipelineError
 
 HEADING = re.compile(r"^(#{1,6})\s+")
 DATE_HEADING = re.compile(r"^(#{1,6})\s+(\d{4}-\d{2}-\d{2})(?:\b|[:：]|\s|$)")
+# A line that only labels the items below it: `- **To-Be**:`. The colon tells it from a goal in bold.
+LABEL = re.compile(r"^\s*(?P<bullet>[-*+]\s+)?\*\*(?P<name>[^*]+?)(?:[:：]\s*\*\*|\*\*\s*[:：])\s*$")
+BULLET = re.compile(r"^[-*+]\s+")
+EMPTY_ITEM = re.compile(r"^[-*+](?:\s+\[.\])?$")
+GOAL_LINES = 6
 INLINE_DATE = re.compile(r"^\s*[-*]\s+(\d{4}-\d{2}-\d{2})(?:\b|[:：]|\s|$)")
 
 
@@ -47,11 +52,19 @@ class ActionNote:
     issues: list[str] = field(default_factory=list)
 
     goal_lines: list[str] = field(default_factory=list)
+    next_step: str = ""
+    updated_on: date | None = None  # local date of `updated`
     recent_notes: list[str] = field(default_factory=list)
     dated_notes: list[tuple[date | None, str]] = field(default_factory=list)
 
     def key(self) -> str:
         return normalize_name(self.relative_path)
+
+    def next_step_as_of(self, as_of: date | None) -> str:
+        """The next step when it already held on that day; the Frontmatter keeps only the latest one."""
+        if self.closed or (as_of is not None and (self.updated_on is None or self.updated_on > as_of)):
+            return ""
+        return self.next_step
 
     def notes_as_of(self, as_of: date | None, limit: int = 5) -> list[str]:
         if not self.dated_notes:
@@ -128,6 +141,36 @@ def notes_lines(body: str, heading: re.Pattern[str]) -> list[str]:
             continue
         result.append(line)
     return result
+
+
+def goal_summary(lines: list[str], limit: int = GOAL_LINES) -> list[str]:
+    """The first lines of a Goal. A label joins its first item, after the labels it is nested in;
+    a label without items is left out."""
+    result: list[str] = []
+    labels: list[tuple[int, str]] = []  # (the least indent of an item below the label, its name)
+    waiting = False  # The innermost label has no item yet.
+    for line in lines:
+        text = line.strip()
+        if not text or EMPTY_ITEM.match(text):
+            continue
+        expanded = line.expandtabs(4)
+        indent = len(expanded) - len(expanded.lstrip())
+        match = LABEL.match(line)
+        if HEADING.match(line):
+            labels = []
+        else:
+            # A paragraph label holds the list below it, but not the next paragraph label.
+            same_level = match is not None and not match.group("bullet")
+            labels = [item for item in labels if item[0] < indent or (item[0] == indent and not same_level)]
+        if match:
+            labels.append((indent + len(match.group("bullet") or ""), match.group("name").strip()))
+            waiting = True
+            continue
+        if waiting and labels:
+            text = f"- {' / '.join(name for _, name in labels)}: {BULLET.sub('', text)}"
+        waiting = False
+        result.append(text)
+    return result[:limit]
 
 
 def _parse_iso_date(value: str | None) -> date | None:
@@ -280,7 +323,9 @@ def load_actions(
                 completed=_local_date(value(keys.completed), utc_offset_minutes),
                 notes_session_ids=session_ids,
                 record_count=count,
-                goal_lines=[line.strip() for line in notes_lines(body, goal) if line.strip()][:3],
+                goal_lines=goal_summary(notes_lines(body, goal)),
+                next_step=" ".join(" ".join(_strings(value(keys.next_step))).split()),
+                updated_on=_local_date(value(keys.updated), utc_offset_minutes),
                 recent_notes=[text for _, text in dated][-5:],
                 dated_notes=dated,
             )

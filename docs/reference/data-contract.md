@@ -437,7 +437,8 @@ renames them to `vault.dailies` and `vault.ai_dailies`; 12.1 adds
 `vault.actions.frontmatter.created`, `started` and `completed`. Schema 12.2 adds `processes.ai_dailies`,
 the optional weekly `vault.ai_dreams` location and `vault.actions.sections.goal`. Schema 12.3 adds
 per-agent diary paths and profiles, 12.4 adds weekly reflection settings, and 12.5 adds
-`memory_sources`, `vault.ai_memories`, `vault.dreams.reference_files`, `vault.dreams.project_files` and `processes.ai_dreams.retire_after_weeks`. Since schema 10, every GenAI connection is
+`memory_sources`, `vault.ai_memories`, `vault.dreams.reference_files`, `vault.dreams.project_files` and `processes.ai_dreams.retire_after_weeks`. Schema 13
+also accepts the optional `notes.actions.frontmatter.next_step` (default `nextStep`; null to ignore it). Since schema 10, every GenAI connection is
 defined in this file under `genai_profiles` (tkn_genai_bridge profiles plus this application's
 `limits` and Ollama `model_digest`) and `generation.genai_profile` selects the review connection;
 no shared Bridge configuration is read. Only `~/.tkn/genai_chat_note`

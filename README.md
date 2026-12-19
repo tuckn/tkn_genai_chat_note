@@ -431,7 +431,7 @@ tkn-genai-chat-note ai-dailies build --date 2026-11-06 --days 7
 
 既定では、設定した生成AIに当日の会話を渡し、作業中のつまずき、訂正・拒否、本人の判断基準、持ち越しを抽出します。レビューなどのサブ呼び出しは、作業フォルダ・対応Action・時間帯から親作業にまとめます。生成AIが書く本文は固定5節・2,000文字以内です。各項目には当日会話の根拠を付け、本人の引用は元の発言と照合します。
 
-`--days` は古い日から進み、前日分の持ち越しと未解決のつまずきを翌日の参考にします（エージェント別モードではエージェントごとに独立して連鎖します）。`notes.ai_memories.dir` を設定すると、記憶の仮置き場から、対象日より前に締まった週までの候補・傾向の題も使います。対応Actionを含め、参考情報は合計3,000文字までです。
+`--days` は古い日から進み、前日分の持ち越しと未解決のつまずきを翌日の参考にします（エージェント別モードではエージェントごとに独立して連鎖します）。`notes.ai_memories.dir` を設定すると、記憶の仮置き場から、対象日より前に締まった週までの候補・傾向の題も使います。対応Actionからは、title、status、Goalの先頭6行、次に行うこと（`nextStep`）、Log・Notesの最後の5行を使います。`nextStep` は今の値しか残らないので、Actionの更新日が日記の日付より後のときは使いません。参考情報は合計3,000文字までで、対応Actionが多い日は後ろのActionが入りません。
 
 接続先はエージェント別設定 `processes.ai_dailies.agent_profiles.<agent>`、未設定時は `processes.ai_dailies.genai_profile`、省略時は `generation.genai_profile` です。`--profile`・`--model`・`--reasoning-effort` でその実行だけ変更できます（`--profile` は `agent_profiles` より優先します）。`--dry-run` も同じモデルを呼び出します。`--no-cache` は日記の生成キャッシュを無効にします。
 

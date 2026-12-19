@@ -3,11 +3,19 @@
 from __future__ import annotations
 
 import re
+from datetime import date
 from pathlib import Path
 
-from tkn_genai_chat_note.action_notes import cited_sessions, load_actions, notes_lines
+from tkn_genai_chat_note.action_notes import ActionNote, cited_sessions, goal_summary, load_actions, notes_lines
+from tkn_genai_chat_note.ai_daily_context import diary_context
 from tkn_genai_chat_note.path_text import PathText
-from tkn_genai_chat_note.process_settings import DEFAULT_RECORD_LINE, ActionSections, ActionSettings, NotesSettings
+from tkn_genai_chat_note.process_settings import (
+    DEFAULT_RECORD_LINE,
+    ActionFrontmatter,
+    ActionSections,
+    ActionSettings,
+    NotesSettings,
+)
 
 S1 = "11111111-1111-4111-8111-111111111111"
 S2 = "22222222-2222-4222-8222-222222222222"
@@ -130,3 +138,83 @@ def test_load_actions_cites_a_session_once_from_notes_and_log(tmp_path: Path) ->
     assert issues == []
     assert [(note.notes_session_ids, note.record_count) for note in notes] == [({S1, S2}, 3)]
 
+
+
+def test_goal_labels_join_their_first_item_and_do_not_use_up_the_lines() -> None:
+    goal = """
+- **To-Be**:
+
+- **End state**:
+  - The diary names the work
+  - The report is complete
+- **Constraints：**
+  - [ ] Read only
+- **A goal in bold without a colon**
+- **Note**: text on the same line
+### Later
+Plain text
+""".splitlines()
+    assert goal_summary(goal, 20) == [
+        "- End state: The diary names the work", "- The report is complete", "- Constraints: [ ] Read only",
+        "- **A goal in bold without a colon**", "- **Note**: text on the same line", "### Later", "Plain text"]
+    assert goal_summary(goal, 2) == goal_summary(goal, 20)[:2]
+    assert goal_summary(["- **To-Be**:", "### Later", "- item"]) == ["### Later", "- item"]
+    assert goal_summary(["- **To-Be**:", "- **End state**:"]) == []
+    # Only a nested item belongs to a bulleted label; a paragraph label takes the list below it.
+    assert goal_summary(["- **To-Be**:", "- A goal of its own"]) == ["- A goal of its own"]
+    assert goal_summary(["- **To-Be**:", " - Still the same level"]) == ["- Still the same level"]
+    assert goal_summary(["- **To-Be**:", "  - ", "  - [ ]", "  - Filled"]) == ["- To-Be: Filled"]
+    assert goal_summary(["- **To-Be**:", "\t- Nested"]) == ["- To-Be: Nested"]
+    assert goal_summary(["**To-Be**:", "", "- Below"]) == ["- To-Be: Below"]
+    assert goal_summary(["**To-Be**:", "**End state**:", "- Below"]) == ["- End state: Below"]
+
+
+def test_nested_goal_labels_keep_the_labels_around_them() -> None:
+    goal = """
+- **As-Is**:
+  - **Backup**:
+    - by hand
+    - weekly
+  - **Restore**:
+    - [x] tested
+- **To-Be**:
+  - **Backup**:
+    - automatic
+- Unrelated
+""".splitlines()
+    assert goal_summary(goal) == [
+        "- As-Is / Backup: by hand", "- weekly", "- As-Is / Restore: [x] tested", "- To-Be / Backup: automatic",
+        "- Unrelated"]
+    assert goal_summary(["- **To-Be**:", "  - **Backup**:", "  - sibling"]) == ["- To-Be: sibling"]
+
+
+def _load_one(tmp_path: Path, frontmatter: str, settings: ActionSettings | None = None) -> ActionNote:
+    folder = tmp_path / "actions"
+    folder.mkdir(exist_ok=True)
+    (folder / "work.md").write_text(f"---\ntitle: Work\n{frontmatter}\n---\n\n## Goal\n\n- **To-Be**:\n  - Done\n",
+                                    encoding="utf-8")
+    notes, issues = load_actions(
+        NotesSettings(root=tmp_path, actions=settings or ActionSettings(dir="actions")), PathText(), 540)
+    assert issues == []
+    return notes[0]
+
+
+def test_the_next_step_is_used_only_for_days_it_already_held(tmp_path: Path) -> None:
+    # 2026-12-18T16:00Z is 2026-12-19 in the configured offset.
+    note = _load_one(tmp_path, 'status: InProgress\nnextStep: "Check  the\\nresult"\nupdated: "2026-12-18T16:00:00Z"')
+    assert note.goal_lines == ["- To-Be: Done"]
+    assert note.next_step_as_of(date(2026, 12, 18)) == ""
+    assert note.next_step_as_of(date(2026, 12, 19)) == "Check the result"
+    assert note.next_step_as_of(None) == "Check the result"
+    shown = diary_context("", "", [note], 3000, date(2026, 12, 19)).notes
+    assert shown == ["対応Action\nWork (InProgress)\n- To-Be: Done\n次に行うこと: Check the result"]
+    assert "次に行うこと" not in diary_context("", "", [note], 3000, date(2026, 12, 18)).notes[0]
+
+
+def test_the_next_step_needs_an_open_action_and_a_known_update_time(tmp_path: Path) -> None:
+    day = date(2026, 12, 19)
+    assert _load_one(tmp_path, "status: Done\nnextStep: x\nupdated: 2026-12-01").next_step_as_of(day) == ""
+    assert _load_one(tmp_path, "status: InProgress\nnextStep: x").next_step_as_of(day) == ""
+    assert _load_one(tmp_path, "status: InProgress\nnextStep:\nupdated: 2026-12-01").next_step_as_of(day) == ""
+    off = ActionSettings(dir="actions", frontmatter=ActionFrontmatter(next_step=None))
+    assert _load_one(tmp_path, "status: InProgress\nnextStep: x\nupdated: 2026-12-01", off).next_step == ""
