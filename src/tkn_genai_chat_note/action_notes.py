@@ -52,6 +52,7 @@ class ActionNote:
     issues: list[str] = field(default_factory=list)
 
     goal_lines: list[str] = field(default_factory=list)
+    description: str = ""
     next_step: str = ""
     updated_on: date | None = None  # local date of `updated`
     recent_notes: list[str] = field(default_factory=list)
@@ -324,6 +325,7 @@ def load_actions(
                 notes_session_ids=session_ids,
                 record_count=count,
                 goal_lines=goal_summary(notes_lines(body, goal)),
+                description=" ".join(" ".join(_strings(value(keys.description))).split()),
                 next_step=" ".join(" ".join(_strings(value(keys.next_step))).split()),
                 updated_on=_local_date(value(keys.updated), utc_offset_minutes),
                 recent_notes=[text for _, text in dated][-5:],

@@ -157,6 +157,8 @@ when it is disabled). It calls no generative AI.
   section reads なし. Configurable limits are in `processes.ai_dailies`. Only the day's conversation
   lines supply evidence. Linked Actions, yesterday's carryover and unresolved trouble, and titles of open
   candidates and tendencies from the memory staging note (weeks closed before the diary date) supply up to 3,000 characters of reference context.
+  Every linked Action's title, status and `description` come first (descriptions share one shorter length when
+  they do not fit), with up to two thirds of the notes' room held for them; the rest of the limit goes to `nextStep`, the Goal and the last record lines, in this order.
   Multi-day builds pass each resulting note to the next day, including in preview.
   `referenceOnly.previousCarryovers` assigns C1, C2, etc. in page order. Each item gets a dated
   status. An untouched item or one without current evidence drops out, and a resolved item may
@@ -438,7 +440,8 @@ renames them to `vault.dailies` and `vault.ai_dailies`; 12.1 adds
 the optional weekly `vault.ai_dreams` location and `vault.actions.sections.goal`. Schema 12.3 adds
 per-agent diary paths and profiles, 12.4 adds weekly reflection settings, and 12.5 adds
 `memory_sources`, `vault.ai_memories`, `vault.dreams.reference_files`, `vault.dreams.project_files` and `processes.ai_dreams.retire_after_weeks`. Schema 13
-also accepts the optional `notes.actions.frontmatter.next_step` (default `nextStep`; null to ignore it). Since schema 10, every GenAI connection is
+also accepts the optional `notes.actions.frontmatter.description` (default `description`) and
+`notes.actions.frontmatter.next_step` (default `nextStep`); null ignores the item. Since schema 10, every GenAI connection is
 defined in this file under `genai_profiles` (tkn_genai_bridge profiles plus this application's
 `limits` and Ollama `model_digest`) and `generation.genai_profile` selects the review connection;
 no shared Bridge configuration is read. Only `~/.tkn/genai_chat_note`

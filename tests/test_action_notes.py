@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import date
 from pathlib import Path
 
 from tkn_genai_chat_note.action_notes import ActionNote, cited_sessions, goal_summary, load_actions, notes_lines
-from tkn_genai_chat_note.ai_daily_context import diary_context
+from tkn_genai_chat_note.ai_daily_context import ActionBrief, DiaryContext, action_text, diary_context
 from tkn_genai_chat_note.path_text import PathText
 from tkn_genai_chat_note.process_settings import (
     DEFAULT_RECORD_LINE,
@@ -206,9 +207,9 @@ def test_the_next_step_is_used_only_for_days_it_already_held(tmp_path: Path) -> 
     assert note.next_step_as_of(date(2026, 12, 18)) == ""
     assert note.next_step_as_of(date(2026, 12, 19)) == "Check the result"
     assert note.next_step_as_of(None) == "Check the result"
-    shown = diary_context("", "", [note], 3000, date(2026, 12, 19)).notes
-    assert shown == ["対応Action\nWork (InProgress)\n- To-Be: Done\n次に行うこと: Check the result"]
-    assert "次に行うこと" not in diary_context("", "", [note], 3000, date(2026, 12, 18)).notes[0]
+    shown = diary_context("", "", [note], 3000, date(2026, 12, 19)).bounded(3000)["notes"]
+    assert shown == "対応Action\nWork (InProgress)\n- To-Be: Done\n次に行うこと: Check the result"
+    assert "次に行うこと" not in diary_context("", "", [note], 3000, date(2026, 12, 18)).bounded(3000)["notes"]
 
 
 def test_the_next_step_needs_an_open_action_and_a_known_update_time(tmp_path: Path) -> None:
@@ -218,3 +219,82 @@ def test_the_next_step_needs_an_open_action_and_a_known_update_time(tmp_path: Pa
     assert _load_one(tmp_path, "status: InProgress\nnextStep:\nupdated: 2026-12-01").next_step_as_of(day) == ""
     off = ActionSettings(dir="actions", frontmatter=ActionFrontmatter(next_step=None))
     assert _load_one(tmp_path, "status: InProgress\nnextStep: x\nupdated: 2026-12-01", off).next_step == ""
+
+
+def _cost(text: str) -> int:
+    return len(json.dumps(text, ensure_ascii=False)) - 2
+
+
+def test_the_description_is_read_as_one_line(tmp_path: Path) -> None:
+    assert _load_one(tmp_path, 'status: Done\ndescription: "Two\\n lines"').description == "Two lines"
+    assert _load_one(tmp_path, "status: Done").description == ""
+    off = ActionSettings(dir="actions", frontmatter=ActionFrontmatter(description=None))
+    assert _load_one(tmp_path, "status: Done\ndescription: x", off).description == ""
+
+
+def test_every_action_is_introduced_before_any_detail() -> None:
+    # Every detail line has the same length, so each step of the budget adds the next line in the order of use.
+    briefs = [ActionBrief(f"Action {n} (InProgress)", f"Purpose {n}", f"S{n}", [f"- Goal   {n}"],
+                          [f"old      {n}", f"new      {n}"]) for n in range(3)]
+    briefs[2].description = ""
+    heads = "対応Action\nAction 0 (InProgress): Purpose 0\n\nAction 1 (InProgress): Purpose 1\n\nAction 2 (InProgress)"
+    assert action_text(briefs, _cost(heads)) == heads
+    step = _cost("\n次に行うこと: S0")
+    order, text = [], heads
+    for n in range(1, 13):
+        after = action_text(briefs, _cost(heads) + n * step)
+        order += [line for line in after.split("\n") if line and line not in text.split("\n")]
+        assert action_text(briefs, _cost(heads) + n * step - 1) == text
+        text = after
+    assert order == ["次に行うこと: S0", "次に行うこと: S1", "次に行うこと: S2",
+                     "- Goal   2", "- Goal   0", "- Goal   1",
+                     "new      0", "new      1", "new      2", "old      0", "old      1", "old      2"]
+    assert text.split("\n\n")[0].split("\n") == [
+        "対応Action", "Action 0 (InProgress): Purpose 0", "- Goal   0", "次に行うこと: S0", "old      0", "new      0"]
+    assert action_text(briefs, 10_000) == text
+
+
+def test_a_day_with_too_many_actions_shortens_the_descriptions() -> None:
+    briefs = [ActionBrief(f"Action {n} (Done)", '説明"' * 40 if n else "短い", "次", ["- 目標"]) for n in range(8)]
+    text = action_text(briefs, 700)
+    assert _cost(text) <= 700
+    assert all(f"Action {n} (Done): " in text for n in range(8))
+    assert "Action 0 (Done): 短い" in text and text.count("…") == 7
+    for budget in range(0, 400):
+        assert _cost(action_text(briefs, budget)) <= budget or not action_text(briefs, budget)
+    assert action_text(briefs, 5) == ""
+
+
+def test_the_linked_actions_share_the_reference_limit_with_the_other_notes() -> None:
+    context = DiaryContext(["前日の項目"], ["記憶の候補\n" + "題" * 900], 1000,
+                           [ActionBrief(f"Action {n} (InProgress)", "説明" * 30) for n in range(6)])
+    result = context.bounded(5000)
+    assert len(json.dumps(result, ensure_ascii=False, separators=(",", ":"))) <= 1000
+    assert result["previousCarryovers"] and all(f"Action {n} (InProgress): 説明" in result["notes"] for n in range(6))
+
+
+def test_long_notes_leave_room_for_every_action() -> None:
+    others = ["前日のつまずき\n" + "長" * 3000, "記憶の候補\n" + "題" * 3000]
+    short = [ActionBrief(f"Action {n} (InProgress)", "説明" * 20) for n in range(20)]
+    notes = DiaryContext([], others, 3000, short).bounded(9000)["notes"]
+    assert all(f"Action {n} (InProgress): {'説明' * 20}" in notes for n in range(20))
+    assert "前日のつまずき" in notes and "記憶の候補" in notes
+    # Long descriptions shrink before the other notes lose their third.
+    long = [ActionBrief(f"Action {n} (InProgress)", "説明" * 200) for n in range(20)]
+    notes = DiaryContext([], others, 3000, long).bounded(9000)["notes"]
+    assert all(f"Action {n} (InProgress): 説明" in notes for n in range(20)) and notes.count("長") > 400
+    # One short Action does not need its share, but its details may use it.
+    one = [ActionBrief("Action (InProgress)", "説明", log=["記" * 600])]
+    assert "記" * 600 in DiaryContext([], others, 3000, one).bounded(9000)["notes"]
+    assert len(json.dumps(DiaryContext([], others, 300, long).bounded(9000), ensure_ascii=False)) <= 310
+
+
+def test_an_action_that_cannot_fit_takes_no_room_from_the_other_notes() -> None:
+    huge = [ActionBrief("題" * 200)]
+    assert "候補" in DiaryContext([], ["記憶の候補"], 120, huge).bounded(9000)["notes"]
+    # An empty note needs no separator, so titles that just fit are all shown.
+    briefs = [ActionBrief(f"Action {n} (Done)") for n in range(5)]
+    full = action_text(briefs, 1000)
+    empty = len(json.dumps({"previousCarryovers": [], "notes": ""}, separators=(",", ":")))
+    context = DiaryContext([], ["前日", "記憶"], empty + _cost(full), briefs)
+    assert context.bounded(9000)["notes"] == full
