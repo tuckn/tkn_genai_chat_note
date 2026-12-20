@@ -139,7 +139,7 @@ sequenceDiagram
     participant Diary as AIの日記
     participant Weekly as 週報
     participant Store as 記憶と仮置き場
-    participant Data as data_root
+    participant Data as data_root<br/>state_root
     participant AI as 生成AI
     participant Log as 会話ログ
 
@@ -150,12 +150,15 @@ sequenceDiagram
     CLI->>Weekly: 既存の週報を読む
     alt 日記がない、または本人が週報を変えた・消した
         Note over CLI: 週報を書かずに終える
+    else 週報が30分以内に変わった
+        Note over CLI: 何も書かず、次の実行に回す
     else 週報を作る・作り直す
         CLI->>Data: 今週と前週の数え上げ、前週の記録を読む
         opt 記憶を使うとき
             CLI->>Store: 既存の記憶と本人の採否を読む
         end
-        CLI->>AI: 日記、数え上げ、前週からの引き継ぎを渡す
+        CLI->>Log: つまずきの多い会話（5件まで）のツール実行の記録を読む
+        CLI->>AI: 日記、数え上げ、前週からの引き継ぎ、<br/>ツール実行の記録、変更先の候補の一覧を渡す
         AI-->>CLI: つまずきの原因、本人についての推測、気づき、確かめたい会話
         Note over CLI: 根拠を日記と照合する
         opt 確かめたい会話がある
@@ -166,10 +169,11 @@ sequenceDiagram
         opt notes.ai_memories を設定したとき
             Note over CLI: 記憶を整理する（次の図）
         end
-        Note over CLI,Store: 日記・週報・記憶が途中で変わっていないか確かめる
-        alt 変わっていた
+        alt 生成AIの呼び出しに失敗した、または直しても照合に通らない
+            CLI->>Data: 理由をreport.jsonに残す（週報も記憶も書かない）
+        else 日記・週報・記憶が、途中で変わっていた
             Note over CLI: 何も書かず、次の実行に回す
-        else 変わっていない
+        else 途中で変わっていない
             opt 記憶を使うとき
                 CLI->>Store: 記憶と仮置き場を書く
             end
@@ -179,7 +183,9 @@ sequenceDiagram
     end
 ```
 
+- 変更先の候補の一覧は、Action・指示書・本人のノートのパスや題です。この段階では、本文は渡しません。
 - 生成AIの呼び出しは、記憶の整理と修復を含めて、1週につき4回までです。修復は1週に1回です。
+- 30分の待ちは、日記と違い、CLIが書いたままの週報にも当てはまります。
 - 記憶を使わないときは、週報だけを書き、最後の節に短い気づきを載せます。
 
 詳しくは[3.7節](#37-週次の振り返りを作る)を参照してください。
@@ -213,7 +219,7 @@ sequenceDiagram
         CLI->>AI: 正本の目次と既存の記憶を渡す
         AI-->>CLI: 読みたい箇所
     end
-    CLI->>AI: 週報の気づき、Memoryの変更、正本の抜粋、日記を渡す
+    CLI->>AI: 週報の気づき、Memoryの変更、正本の抜粋、<br/>既存の記憶の要約、日記を渡す
     AI-->>CLI: Memoryの変更の区分と、記憶の追加・更新・統合などの案
     Note over CLI: 根拠、重複、件数の上限、採否済みかを確かめる
     CLI->>Store: 通った案を1件1ファイルで書き、仮置き場を作り直す
@@ -222,9 +228,9 @@ sequenceDiagram
     User->>Store: 候補・仮説と、その根拠を読む
     alt 採る
         User->>Ref: 認めた内容を書く
-        User->>Store: adopted と書いた先を記録する
+        User->>Store: adopted、書いた先、決めた理由を記録する
     else 却下する
-        User->>Store: rejected と理由を記録する
+        User->>Store: rejected と決めた理由を記録する
     else 保留する
         Note over User: 何も変えない（openのまま）
     end
