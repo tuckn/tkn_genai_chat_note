@@ -393,6 +393,32 @@ def test_body_omits_empty_sections_and_reads_the_former_layout():
     assert _lead(render_body("hypothesis", op("仮説", "hypothesis"), [])) == "仮説を探すと複数の同名ファイルがある。"
 
 
+@pytest.mark.parametrize("label", ["未確認の推測。", "未確認の推測。 未確認の推測。", "未確認の推測："])
+def test_hypothesis_label_is_written_once(label):
+    from tkn_genai_chat_note.ai_memories import _lead, _same_body, _section, render_body
+
+    plain = op("仮説", "hypothesis", conclusion="本人は短い手順を好む。")
+    labelled = {**plain, "conclusion": label + plain["conclusion"]}
+    body = render_body("hypothesis", labelled, [])
+    assert _section(body, "結論") == "未確認の推測。本人は短い手順を好む。"
+    assert body == render_body("hypothesis", plain, [])
+    assert _same_body(body, labelled) and _same_body(body, plain)
+    # Notes already written with the label twice still match the same claim.
+    twice = body.replace("未確認の推測。", "未確認の推測。未確認の推測。")
+    assert _lead(twice) == "本人は短い手順を好む。" and _same_body(twice, labelled)
+    # The words inside a sentence are part of the claim, and other kinds keep their text.
+    inside = {**plain, "conclusion": "未確認の推測を減らしたい。"}
+    assert _section(render_body("hypothesis", inside, []), "結論") == "未確認の推測。未確認の推測を減らしたい。"
+    assert _section(render_body("fact", labelled, []), "結論").startswith("未確認の推測")
+
+
+def test_hypothesis_with_only_the_label_is_not_saved(tmp_path, monkeypatch):
+    cfg, folder = project(tmp_path)
+    offline(monkeypatch, model([op("空", "hypothesis", conclusion="未確認の推測。"), op("選択", "hypothesis")]))
+    run(cfg)
+    assert [m["title"] for m in memories(folder).values()] == ["選択"]
+
+
 def test_section_markers_are_dropped_from_memory_text(tmp_path, monkeypatch):
     cfg, folder = project(tmp_path)
     destination = "AGENTS.md（## 入口、### 手順 ###）とREADME.mdの## C# 版 #12"

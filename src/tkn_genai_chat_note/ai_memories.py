@@ -28,6 +28,8 @@ THIRD_PARTY = re.compile(r"(?:第三者|同僚|上司|部下|顧客|彼女|彼|[
 LINKS = ("aiDailies", "aiDreams", "chatLogs")
 TEXTS = ("title", "description", "conclusion", "background", "problem", "reason", "change", "destination")
 UNCONFIRMED = "未確認の推測。"
+# A model may write the label itself, so it is removed before the label is added or compared.
+LABELS = re.compile(r"\A\s*(?:未確認の推測[。．：:]\s*)+")
 # A model may name a destination section with its Markdown marker ("AGENTS.mdの## 見出し").
 # The destination keeps the name only. Other fields can quote the syntax itself ("## を ### に").
 # Only a level-2 to level-6 marker at the start of a section name goes, with its optional closing run.
@@ -48,14 +50,17 @@ def _section(body: str, heading: str) -> str:
     return "\n".join(line.rstrip() for line in text.strip().splitlines())
 
 
+def _unlabelled(text: str) -> str:
+    return LABELS.sub("", text).strip()
+
+
 def _lead(body: str) -> str:
-    text = _section(body, "結論") or _section(body, "内容")
-    return text.removeprefix(UNCONFIRMED).strip()
+    return _unlabelled(_section(body, "結論") or _section(body, "内容"))
 
 
 def _same_body(body: str, op: Row) -> bool:
     """Exact matches only. A conclusion alone can recur with another scene or cause."""
-    conclusion, background = _plain(op["conclusion"]), _plain(op["background"])
+    conclusion, background = _unlabelled(_plain(op["conclusion"])), _plain(op["background"])
     if not _section(body, "結論"):
         # The former ## 内容 carried the conclusion and the scene in one paragraph.
         return _lead(body) in {conclusion, conclusion + background, f"{conclusion} {background}".strip()}
@@ -70,7 +75,9 @@ def _same_body(body: str, op: Row) -> bool:
 
 def render_body(kind: str, op: Row, refs: list[str]) -> str:
     """Conclusion first, then what a reviewer needs to decide, then the evidence."""
-    lead = (UNCONFIRMED if kind == "hypothesis" else "") + _plain(op["conclusion"])
+    lead = _plain(op["conclusion"])
+    if kind == "hypothesis":
+        lead = UNCONFIRMED + _unlabelled(lead)
     parts = [("結論", lead), ("背景", _plain(op["background"])), ("課題", _plain(op["problem"]))]
     parts.append(("論点", "\n".join(f"- {_plain(i)}" for i in op["issues"])))
     if kind == "candidate":
@@ -454,6 +461,7 @@ class MemoryPlan:
             not sources
             and not op["diaryIds"]
             or not all(op[k] for k in ("title", "description", "conclusion", "reason"))
+            or not _unlabelled(op["conclusion"])
             or kind == "candidate"
             and not (op["change"] and op["destination"])
         ):
