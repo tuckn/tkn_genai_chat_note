@@ -152,7 +152,7 @@ noteId: "<UUID>"
 
 ### 採否
 
-採否は本人が決め、正本へ配るのは、その採否の会話の中で行う。CLIは採否を決めず、配らない。採否の台帳は別になく、CLIは実行のたびに記憶のFrontmatterを読む。
+採否は本人が決め、正本へ配るのは、その採否の会話の中で行う。CLIは採否を決めず、配らない。採否の台帳は別になく、CLIは実行のたびに記憶のFrontmatterを読む。この会話の手順は、同じリポジトリのSkill [`review-ai-memories`](../../skills/review-ai-memories/README.md) にある。
 
 - 採るとき：根拠（元の日記と会話）を確かめ、本人が認めた内容を正本へ書いてから、`memoryStatus: adopted` にする。`appliedTo` に実際に書いた先（文字列の配列）、`decidedAt` に日時（時差付きのISO 8601。引用符で囲む）を書く。配った後も記憶は消さない。
 - 却下するとき：`memoryStatus: rejected` にし、`decidedAt` を書く。

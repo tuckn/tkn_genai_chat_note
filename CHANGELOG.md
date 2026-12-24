@@ -9,6 +9,10 @@ Git で独立したバージョン更新を確認できない 0.19.x、0.26.x、
 
 ## Unreleased
 
+- Add the Skill `review-ai-memories` (`skills/review-ai-memories/`), for deciding on the memories that `ai-dreams build` leaves open. In a conversation, an AI agent shows each candidate and hypothesis with its evidence, writes what you adopt to the document it belongs to, and records the decision, the destination and your reason in the memory note. Before, this repository only described the form of a decision.
+  - To use it, copy the folder to your agent's Skill folder (README section 3.8). The commands and the notes they write do not change.
+  - It covers the memories this command writes, and no others. A test now builds memories, decides on them with the Skill's script and builds again, so a change of the note format that the Skill cannot follow fails here.
+
 - The diary and the weekly memory check now read more of an Action's Goal, and the diary also sees its next step.
   - A line that only labels the items below it (`- **To-Be**:`) no longer uses up a Goal line. It joins its first item (`- To-Be: ...`), and a label without items is left out. Up to 6 lines are read instead of 3.
   - The diary's background includes the Action's `nextStep`. The Frontmatter keeps only the latest value, so it is left out when the Action is closed, has no `updated`, or was updated after the diary's date. `notes.actions.frontmatter.next_step` names another key, or null to ignore it.

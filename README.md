@@ -3,7 +3,7 @@
 `tkn-genai-chat-note` は、Codex・Claude Codeの会話ログ（各アプリの保存場所、または [tkn-genai-chat-archiver](https://github.com/tuckn/tkn_genai_chat_archiver) のアーカイブ）を読み、AIの日記、週の振り返りと、必要に応じて記憶のノートを作るCLIです。
 
 > [!NOTE]
-> 役割を作り替えている途中です（[設計案](docs/design/role-redesign_ja.md)）。AIの日記と週次の振り返りを生成できます。週の学びは記憶の仮置き場から確認できます。Actionへの配布や採否は本人が会話で行います。
+> 役割を作り替えている途中です（[設計案](docs/design/role-redesign_ja.md)）。AIの日記と週次の振り返りを生成できます。週の学びは記憶の仮置き場から確認できます。採否は、AIエージェント用の[Skill `review-ai-memories`](#38-記憶の採否を決めるskill-review-ai-memories)を使い、本人が会話で行います。
 
 ## 1. これは何か
 
@@ -241,7 +241,7 @@ sequenceDiagram
 
 - 記憶の種類は4つです。`candidate`（正本を変える候補）と `hypothesis`（本人についての未確認の推測）は、本人の採否を待ちます。`tendency`（傾向）と `fact`（事実）は観察を続け、8週（既定）根拠が増えなければ仮置き場から外します。
 - 各アプリのMemoryの変更は、区分が `share`・`conflict`・`action-gap` なら候補、`inference` なら仮説の材料になります。`already` と `app-only` は件数だけを週報に載せます。
-- CLIは正本を書き換えません。採った内容は、本人か、本人と会話するAIが正本に書きます。採った・却下した記憶と同じ内容は、出し直しません。
+- CLIは正本を書き換えません。採った内容は、本人か、本人と会話するAIが正本に書きます（[3.8節](#38-記憶の採否を決めるskill-review-ai-memories)のSkillが、その手順です）。採った・却下した記憶と同じ内容は、出し直しません。
 - 本人が本文を変えた記憶には、根拠のリンクと更新日時だけを足します。
 
 詳しくは[3.7節](#37-週次の振り返りを作る)と[Data contract](docs/reference/data-contract.md#weekly-reflections-and-memory-notes)を参照してください。
@@ -595,6 +595,26 @@ processes:
 
 旧Actionブロックや台帳は読み書きしません。未決のものは本人が根拠と変更案を記憶に転記し、重複がないことを確かめてから古いブロックを整理してください。
 
+### 3.8. 記憶の採否を決める（Skill `review-ai-memories`）
+
+[skills/review-ai-memories/](skills/review-ai-memories/) は、3.7節の週次の振り返りが作った記憶の採否を、AIエージェントとの会話で決めるためのSkillです。Claude CodeやCodexなど、Skillを読めるエージェントで使います。コマンドを自分で打つ必要はありません。
+
+「記憶の採否をしたい」「この仮説は違う」のように頼むと、次のように進みます。
+
+1. AIが、採否待ちの候補と仮説を一覧にします。
+2. 1件ずつ、内容、根拠（日記や会話）が支えている所といない所、配り先の案を示します。
+3. 本人が、採る・却下する・保留するを決めます。採るときは、書く先と文面を先に確かめます。
+4. AIが、認められた文面を指示書やSkillなどに書き、採否・書いた先・決めた理由を記憶のノートに記録します。保留なら何も変えません。
+
+次の `ai-dreams build` が採否を読み、採った・却下した記憶を仮置き場から外します。それまでは仮置き場に残って見えます。
+
+- 扱うのは、このCLIが作る記憶だけです。ほかの道具が作業フォルダなどに置いた記憶には使いません。
+- 記憶のフォルダは、設定の `notes.ai_memories.dir` から分かります。別の場所は、頼むときに伝えてください。仮説を採ったときに書く先は `notes.dreams.hypothesis_target` で変わります。指示書など、ほかの配り先の決まりは、エージェントの指示書に書いておくと、それに従います。
+- 使い始めるには、`skills/review-ai-memories/` をエージェントのSkillの置き場所（Claude Codeは `~/.claude/skills/`、Codexは `~/.codex/skills/`）に写します。直下の `README.md` は写さなくてかまいません。採否の記録はPython 3.10以上の標準ライブラリだけで動きます。
+- 写したSkillは自動では更新されません。CLIを新しくしたら、Skillも写し直してください。
+
+手順は[SKILL.md](skills/review-ai-memories/SKILL.md)、決まりの理由と流れの図は[SkillのREADME](skills/review-ai-memories/README.md)にあります。
+
 ## 4. 仕様
 
 - 期間レビューの `--dry-run` は推論・ネットワーク・出力・cache・state・ロックの作成を行いません。週次の `ai-dreams build --dry-run` は推論を行い、stateにプレビューと利用量を保存し、有効なら週次の生成応答をキャッシュします。また `actions link` と `ai-dailies build` の `--dry-run` は、レポート・下書き（`processes.state_root`）、会話の要点のcacheを書きます。`ai-dailies build --dry-run` は日記生成の推論・cache・利用量記録・ロックも使います。ノートとアプリの保存場所・アーカイブには書きません。
@@ -630,6 +650,7 @@ AIの日記・週の振り返り・`actions link` は、設定の `chat_sources`
 ### 4.3. 文書の一覧
 
 - [生成するノートの仕様](docs/reference/generated-notes_ja.md)：AIの日記・週のノート・記憶の形と、書き換え・採否の決まり
+- [Skill `review-ai-memories`](skills/review-ai-memories/README.md)：記憶の採否を会話で決める手順と、その理由
 - [tkn-genai-chat-archiverとの関係と設定](docs/reference/chat-archiver_ja.md)
 - [設計案：役割の作り替え](docs/design/role-redesign_ja.md)
 - [Review Note仕様（日本語）](docs/reference/review-note-format_ja.md)
